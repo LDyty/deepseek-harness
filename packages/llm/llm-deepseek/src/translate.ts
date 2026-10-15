@@ -5,6 +5,7 @@ import { LlmError, type ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, FinishReason, StreamChunk, TokenUsage } from '@deepseek-ai/dsh-llm'
 import { object, replayState } from './replay.ts'
 import type { ReplayBlock } from './replay.ts'
+import { parseToolArguments } from './tool-arguments.ts'
 
 interface Block {
   index: number
@@ -161,7 +162,12 @@ export async function* translate(events: AsyncIterable<Record<string, unknown>>,
         if (chunk !== undefined) yield chunk
       } else {
         block.closed = true
-        if (block.content.type === 'tool-call' && block.json.length > 0) block.content.arguments = block.json
+        if (block.content.type === 'tool-call' && block.json.length > 0) {
+          // `block-end` is the authoritative block, so the repair lands here rather
+          // than at message_stop: a payload the model finished but slipped in is
+          // still executable, and only unrepairable text keeps its raw form.
+          block.content.arguments = parseToolArguments(block.json)?.text ?? block.json
+        }
         yield { type: 'block-end', index: block.index, block: { ...block.content } }
       }
     } else if (event.type === 'message_delta') {
