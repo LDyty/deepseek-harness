@@ -85,6 +85,14 @@ describe('Messages stream', () => {
       { type: 'content_block_stop', index: 0 }, ...end('tool_use')]), MODEL))).rejects.toMatchObject({ code: 'MALFORMED_RESPONSE' })
   })
 
+  it('keeps a completed tool call executable by repairing quotes the model left unescaped', async () => {
+    const result = await assemble(translate(events([start,
+      { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'a', name: 'append_note', input: {} } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"note": "他说"你好"就完了"}' } },
+      { type: 'content_block_stop', index: 0 }, ...end('tool_use')]), MODEL))
+    expect(result.message.content).toEqual([{ type: 'tool-call', id: 'a', name: 'append_note', arguments: '{"note": "他说\\"你好\\"就完了"}' }])
+  })
+
   it('refuses unsupported response content, empty responses and premature EOF', async () => {
     await expect(chunks(translate(events([start, { type: 'content_block_start', index: 0, content_block: { type: 'redacted_thinking', data: 'x' } }]), MODEL))).rejects.toMatchObject({ code: 'UNSUPPORTED_CONTENT' })
     await expect(chunks(translate(events([start, ...end()]), MODEL))).rejects.toMatchObject({ code: 'EMPTY_RESPONSE' })
