@@ -38,6 +38,7 @@ import { ToolBatchExecutionError } from '@deepseek-ai/dsh-tools'
 import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import type { Context } from '@deepseek-ai/cordis'
 import { ReactLoopInbox, type InboxProjectionState } from './inbox.ts'
+import type { ModelMessageDecorationService } from './message-decoration.ts'
 import { RuntimeContextProjection } from './runtime-context.ts'
 import { AssistantStreamAttempt } from './assistant-stream.ts'
 
@@ -708,15 +709,20 @@ export class ReactLoopAgent implements Agent {
     // canonicalHeader is shallow; append logs a detached snapshot, not these local values.
     deepFreeze(header)
     const boundaryMessages = session.deriveMessages()
-    for (const message of boundaryMessages) {
+    // Optional presentation-only decoration (local seam; absent provider = no-op).
+    const decoration = this.loopCtx.get('modelMessageDecoration') as ModelMessageDecorationService | undefined
+    const requestMessages = decoration === undefined
+      ? boundaryMessages
+      : decoration.decorate(session, boundaryMessages)
+    for (const message of requestMessages) {
       if (this.frozenMessages.has(message)) continue
       deepFreeze(message)
       this.frozenMessages.add(message)
     }
-    Object.freeze(boundaryMessages)
+    Object.freeze(requestMessages)
     const request = markAgentLoopRequest(Object.freeze({
       ...header.config,
-      messages: boundaryMessages,
+      messages: requestMessages,
       toolHistory: session.toolHistory(),
       ...header.tools !== undefined ? { tools: header.tools } : {},
       sessionId: this.session.id,
