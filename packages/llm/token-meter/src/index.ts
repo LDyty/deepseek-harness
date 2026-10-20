@@ -143,6 +143,10 @@ export class TokenMeter extends Service {
    * pricing; the node set always describes the current session surface. Every
    * call clones those positional nodes, so measurement is O(surface).
    *
+   * The optional `modelMessageDecoration` provider's `tokenOverhead` joins
+   * `totalTokens` on heuristic baselines; a provider-usage baseline already
+   * contains the decorated request text. `surfaceTokens` stays surface-only.
+   *
    * @param session - session to replay through its current durable tail.
    * @param requestHeader - optional effective request envelope replacing the latest logged header.
    * @returns a detached deeply immutable pressure and surface measurement.
@@ -184,12 +188,23 @@ export class TokenMeter extends Service {
       surfaceDeltaTokens = 0
     }
 
+    // Local patch: the optional request-decoration provider reports the
+    // presentation tokens it adds (anchors). Provider usage already contains
+    // them, so only heuristic baselines add the overhead.
+    const decoration = this.ctx.get('modelMessageDecoration') as
+      | { tokenOverhead?: (session: Session) => number | undefined }
+      | undefined
+    const decorationOverheadTokens = baseline.kind === 'usage'
+      ? 0
+      : decoration?.tokenOverhead?.(session) ?? 0
+
     return deepFreeze(structuredClone({
       logRevision: state.consumedEvents,
       baseline,
       surfaceDeltaTokens,
-      totalTokens: Math.max(0, baseline.tokens + surfaceDeltaTokens),
+      totalTokens: Math.max(0, baseline.tokens + surfaceDeltaTokens + decorationOverheadTokens),
       surfaceTokens: surface.surfaceTokens,
+      decorationOverheadTokens,
       nodes: surface.nodes,
     }))
   }
