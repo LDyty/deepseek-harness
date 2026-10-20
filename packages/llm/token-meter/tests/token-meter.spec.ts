@@ -188,6 +188,7 @@ describe('TokenMeter pricing', () => {
       baseline: { kind: 'none', tokens: 0 },
       surfaceDeltaTokens: 0,
       totalTokens: 0,
+      decorationOverheadTokens: 0,
       surfaceTokens: 0,
       nodes: [],
     })
