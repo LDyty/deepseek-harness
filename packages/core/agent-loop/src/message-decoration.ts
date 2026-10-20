@@ -27,4 +27,13 @@ export interface ModelMessageDecorationService {
    * @returns replacement messages in the same order; throwing fails the request.
    */
   decorate(session: Session, messages: readonly Message[]): readonly Message[]
+
+  /**
+   * Estimated request tokens the decoration adds. The token meter adds this
+   * only to heuristic baselines, because provider usage already contains the
+   * decorated request text.
+   * @param session - Session whose current surface is priced.
+   * @returns presentation-only tokens, e.g. anchor prefixes and suffixes.
+   */
+  tokenOverhead?(session: Session): number
 }
