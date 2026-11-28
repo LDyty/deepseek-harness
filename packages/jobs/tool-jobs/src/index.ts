@@ -37,6 +37,8 @@ export type CompletionDelivery = 'quiet' | 'wakeup'
 
 /** Configures bounded `job_output` waits and completion-notice delivery. */
 export interface Config {
+  /** Whether `job_output` exposes and honors `wait`/`timeout_ms` (default true). */
+  allowWait?: boolean
   /** Wait duration applied when `job_output` sets `wait` without `timeout_ms` (default 30s). */
   waitTimeoutMs?: number
   /** Hard cap on any single wait; a larger model-supplied `timeout_ms` is clamped down to it (default 10min). */
@@ -62,6 +64,7 @@ export interface Config {
 }
 
 export const Config: z<Config> = z.object({
+  allowWait: z.boolean().default(true),
   waitTimeoutMs: z.number().min(1).default(30_000),
   maxWaitTimeoutMs: z.number().min(1).default(600_000),
   completionDelivery: z.union(['quiet', 'wakeup'] as const).default('wakeup'),
@@ -234,6 +237,7 @@ function readBody(read: JobRead): { text: string; job: PublicJobSnapshot } {
 }
 
 export function apply(ctx: Context, config: Config): void {
+  const allowWait = config.allowWait ?? true
   const waitDefault = config.waitTimeoutMs ?? 30_000
   const waitCap = config.maxWaitTimeoutMs ?? 600_000
   const delivery = config.completionDelivery ?? 'wakeup'
@@ -309,10 +313,14 @@ export function apply(ctx: Context, config: Config): void {
   ctx.jobs.attachController('tool-jobs')
 
   // Cross-call guidance follows the filesystem sections and precedes product sections.
+  const waitGuidance = allowWait
+    ? 'Before giving a final answer, collect every still-relevant job with job_output (set wait: true only when you are genuinely blocked on it), and job_kill jobs that stopped mattering.'
+    : 'Before giving a final answer, collect every still-relevant job with job_output (it never blocks; a completion notice wakes you when the job finishes), and job_kill jobs that stopped mattering.'
   ctx.systemPrompt.section({
     name: 'tool:jobs',
     order: ctx.systemPrompt.getSectionOrder('TOOL_JOBS'),
-    text: 'Track every background job id you start. You are notified in-session when a job finishes — do not busy-poll or sleep on one; keep working on independent steps and do not duplicate a running job\'s work. Before giving a final answer, collect every still-relevant job with job_output (set wait: true only when you are genuinely blocked on it), and job_kill jobs that stopped mattering.',
+    text: 'Track every background job id you start. You are notified in-session when a job finishes — do not busy-poll or sleep on one; keep working on independent steps and do not duplicate a running job\'s work. '
+      + waitGuidance,
     retirement: 'The background-job tools are no longer available. Their guidance no longer applies.',
   })
 
@@ -426,8 +434,10 @@ export function apply(ctx: Context, config: Config): void {
     // this tool owns its deadline instead of using ToolDefinition.timeoutMs.
     parameters: {
       job_id: { type: 'string', required: true, description: 'Job id returned by the tool that started the background work.' },
-      wait: { type: 'boolean', description: 'Block until the job finishes or the timeout expires; a timed-out wait leaves the job running. Defaults to false.' },
-      timeout_ms: { type: 'number', description: 'Max wait in milliseconds with wait: true. Defaults to and is capped by configuration.' },
+      ...(allowWait ? {
+        wait: { type: 'boolean', description: 'Block until the job finishes or the timeout expires; a timed-out wait leaves the job running. Defaults to false.' },
+        timeout_ms: { type: 'number', description: 'Max wait in milliseconds with wait: true. Defaults to and is capped by configuration.' },
+      } : {}),
     },
     finalizeContent: finalizeJobContent,
     output: {
@@ -447,6 +457,9 @@ export function apply(ctx: Context, config: Config): void {
     },
     async execute(args, exec) {
       const id = validateJobId(args.job_id)
+      if (!allowWait && (args.wait !== undefined || args.timeout_ms !== undefined)) {
+        throw new Error('job_output wait controls are disabled in this deployment')
+      }
       if (args.timeout_ms !== undefined && (!Number.isFinite(args.timeout_ms) || args.timeout_ms <= 0)) {
         throw new ToolArgsError([`invalid timeout_ms: expected a positive number of milliseconds, got ${JSON.stringify(args.timeout_ms)}`])
       }
@@ -461,7 +474,7 @@ export function apply(ctx: Context, config: Config): void {
       let endReleasedRead: (() => void) | undefined
       let releasedBy: string | undefined
       try {
-        if (args.wait === true) {
+        if (allowWait && args.wait === true) {
           const input = new AbortController()
           // FIXME: A user source identifies authorship, not steering intent. Waiters need an explicit
           // signal from the operation that delivered the input. Tracked in #5965.

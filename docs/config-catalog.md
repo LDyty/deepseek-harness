@@ -6014,6 +6014,8 @@ export interface Config {
 ```ts config-catalog
 /** Configures bounded `job_output` waits and completion-notice delivery. */
 export interface Config {
+  /** Whether `job_output` exposes and honors `wait`/`timeout_ms` (default true). */
+  allowWait?: boolean
   /** Wait duration applied when `job_output` sets `wait` without `timeout_ms` (default 30s). */
   waitTimeoutMs?: number
   /** Hard cap on any single wait; a larger model-supplied `timeout_ms` is clamped down to it (default 10min). */

@@ -356,6 +356,15 @@ describe('tool-jobs setup', () => {
 })
 
 describe('job_output', () => {
+  it('allowWait: false omits the wait controls', async () => {
+    const { ctx } = await setup({ allowWait: false })
+    const schema = ctx.tools.get('job_output')
+    expect(schema).toBeDefined()
+    const properties = schema!.parameters.properties as Record<string, unknown>
+    expect(properties).not.toHaveProperty('wait')
+    expect(properties).not.toHaveProperty('timeout_ms')
+  })
+
   it('reads a consuming delta with a trailing status line', async () => {
     const { ctx } = await setup()
     const p = producer()
