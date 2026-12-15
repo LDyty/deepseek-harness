@@ -12,7 +12,7 @@
  * @module dsh-agent-loop/message-decoration
  */
 
-import type { Message } from '@deepseek-ai/dsh-llm'
+import type { AssistantMessage, Message } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
 
 /**
@@ -36,4 +36,12 @@ export interface ModelMessageDecorationService {
    * @returns presentation-only tokens, e.g. anchor prefixes and suffixes.
    */
   tokenOverhead?(session: Session): number
+
+  /**
+   * Sanitize an assistant message immediately before it is committed.
+   * @param session - Session receiving the message.
+   * @param message - assistant message about to be appended.
+   * @returns replacement message; throwing fails the turn.
+   */
+  sanitizeAssistantMessage?(session: Session, message: AssistantMessage): AssistantMessage
 }
