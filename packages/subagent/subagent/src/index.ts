@@ -66,6 +66,7 @@ import type {
   SubagentRunInfo,
   SubagentSendMessageOptions,
   SubagentStartRequest,
+  SubagentUserStartSpec,
 } from './types.ts'
 import { SubagentError } from './error.ts'
 import { assertSubagentMaxDepth } from './depth.ts'
@@ -99,6 +100,7 @@ export type {
   ResolvedSubagentStartRequest,
   SubagentStopReason,
   SubagentStopReasonMap,
+  SubagentUserStartSpec,
 } from './types.ts'
 export {
   foldSubagentDescriptor,
@@ -295,6 +297,39 @@ export class SubagentRuntime extends TypertRemoteService {
     return manager.startExternal(spec, (request) => {
       this.assertProviderCurrent(provider)
       return start(request)
+    })
+  }
+
+  /**
+   * Start one local child under a user-selected parent Session.
+   *
+   * This is a trusted host operation for user-authored teams, not a model-facing
+   * tool. The root must be the exact live ordinary tree root. A cold direct
+   * parent is restored for maintenance and released after child creation, so the
+   * operation neither publishes the parent's lifecycle nor sends completion
+   * notices. The child follows the supplied provider and preset rules.
+   * @param spec - rooted parent selection, provider, and local child request.
+   * @returns activation with its accepted initial message id and the durable child id.
+   * @throws when the root is unavailable, the parent is outside this tree, or the
+   * provider is not a continuable local backend.
+   */
+  async startUserActivation(
+    spec: SubagentUserStartSpec,
+  ): Promise<SubagentActivation & { readonly messageId: MessageId }> {
+    const provider = this.expectProvider(spec.provider)
+    if (provider.continuable !== true) {
+      throw new SubagentError('user-authored child creation requires a local backend', 'UNSUPPORTED_CAPABILITY')
+    }
+    assertSubagentMaxDepth(spec.maxDepth)
+    this.assertCapabilities(provider, spec)
+    const manager = this.requireManager()
+    if (this.ctx.get('agents')?.get(spec.root.id) !== spec.root) {
+      throw new SubagentError('user-authored child creation requires the exact live tree root', 'UNAUTHORIZED')
+    }
+    if (spec.outputSchema !== undefined) assertObjectJsonSchema(spec.outputSchema)
+    return manager.startUserLocal(spec, () => {
+      this.assertProviderCurrent(provider)
+      return provider
     })
   }
 
@@ -655,7 +690,10 @@ export class SubagentRuntime extends TypertRemoteService {
   }
 
   /** Reject the first requested capability that the provider lacks. */
-  private assertCapabilities(provider: SubagentProvider, request: SubagentStartRequest): void {
+  private assertCapabilities(
+    provider: SubagentProvider,
+    request: Pick<SubagentStartRequest, 'agentPreset' | 'agentOptions' | 'outputSchema' | 'maxDepth'>,
+  ): void {
     if (request.agentPreset !== undefined && (!provider.capabilities.agentPreset || provider.inheritsParentContext)) {
       throw new SubagentError(
         `subagent provider "${provider.name}" does not support independent agent preset selection`,

@@ -143,6 +143,22 @@ interface ResolvedSubagentStartRequest extends SubagentStartRequest {
 }
 ```
 
+```ts type-equiv
+/**
+ * A user-authored local child start under an explicit parent Session.
+ *
+ * The runtime resolves the direct parent inside the rooted tree and restores a
+ * cold parent only for this creation. The new child always belongs to the
+ * user's team; no model-facing tool creates it.
+ */
+interface SubagentUserStartSpec extends Omit<SubagentActivationSpec, 'parent' | 'childId'> {
+  /** Exact live ordinary Session at the root of the tree that owns the new member. */
+  readonly root: Agent
+  /** Durable Session id of the direct parent; the root id selects the root itself. */
+  readonly parentSessionId: SessionId
+}
+```
+
 ## Local children and activations
 
 Spawn alone supports an independent `agentPreset`; omission and fork inherit the parent's active composition. The [child preset rules](../../packages/subagent/subagent/README.md#restoring-child-composition) define explicit selection, event ordering, and historical restoration.
@@ -150,6 +166,8 @@ Spawn alone supports an independent `agentPreset`; omission and fork inherit the
 Local child models use the Agent's `modelSelection` projection. Creation records a complete initial choice after inherited history and before publication; later model changes never rewrite the descriptor. The descriptor records identity fields; historical composition fields remain readable. See the [child model rules](../../packages/subagent/subagent/README.md#child-model-choices).
 
 A local child has a durable Session and at most one live activation. The manager reserves identity and capacity, forks the parent's conversation into the child when the provider inherits parent context, and owns input admission, cold resume, and child-first disposal. The activation result settles after resource release and completion notification. Disposal reports cleanup failure separately without replacing a captured result. Structured capture closes input for that activation; a later cold resume does not inherit the output schema.
+
+`startUserActivation()` is the trusted host entry for user-authored team members. The caller supplies the exact live root and a direct parent Session; a cold parent is restored for maintenance only and released before return, so adding a child does not publish that parent's lifecycle or completion notice. The operation is not exposed as a model tool. Team hosts use `delivery: 'caller'` to keep completion notices out of the root conversation.
 
 ## Agent names
 
@@ -467,6 +485,21 @@ startActivation(spec: SubagentActivationSpec & { readonly childId: SessionId }):
  * @returns activation with a message id only for local children.
  */
 startActivation(spec: SubagentActivationSpec): Promise<SubagentActivation>
+
+/**
+ * Start one local child under a user-selected parent Session.
+ *
+ * This is a trusted host operation for user-authored teams, not a model-facing
+ * tool. The root must be the exact live ordinary tree root. A cold direct
+ * parent is restored for maintenance and released after child creation, so the
+ * operation neither publishes the parent's lifecycle nor sends completion
+ * notices. The child follows the supplied provider and preset rules.
+ * @param spec - rooted parent selection, provider, and local child request.
+ * @returns activation with its accepted initial message id and the durable child id.
+ * @throws when the root is unavailable, the parent is outside this tree, or the
+ * provider is not a continuable local backend.
+ */
+async startUserActivation( spec: SubagentUserStartSpec, ): Promise<SubagentActivation & { readonly messageId: MessageId }>
 
 /**
  * Resolve the root shared by an Agent and its other agents in its subagent tree.

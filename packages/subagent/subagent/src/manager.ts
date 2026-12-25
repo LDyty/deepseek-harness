@@ -43,6 +43,7 @@ import type {
   SubagentInterruptAuthority, SubagentCapacity, SubagentProvider,
   SubagentActivationSpec, SubagentActivation, SubagentMemberNames, SubagentStartRequest, SubagentRun,
   SubagentSendMessageOptions, SubagentResult, SubagentRunInfo, ResolvedSubagentStartRequest,
+  SubagentUserStartSpec,
 } from './types.ts'
 import { attachStructuredRuntime } from './structured.ts'
 import type { StructuredAttachment } from './structured.ts'
@@ -341,6 +342,98 @@ export class SubagentManager {
     } finally {
       reservation.release()
     }
+  }
+
+  /**
+   * Start a local child under a user-selected parent Session.
+   *
+   * The root must be the exact live ordinary tree root. A cold direct parent is
+   * restored for maintenance only, so creating a deeper member does not publish
+   * the parent's lifecycle, send completion notices, or leave it resident. The
+   * new child receives no parent completion notice when its caller delivery is
+   * selected, which is the default for user-authored team members.
+   * @param spec - rooted parent selection, provider, and local child request.
+   * @param currentProvider - returns the bound local provider for its inheritance
+   *   declaration; throws `PROVIDER_CHANGED` once that provider was removed or replaced.
+   * @returns the durable child id and accepted initial prompt message id.
+   */
+  async startUserLocal(
+    spec: SubagentUserStartSpec,
+    currentProvider: () => SubagentProvider,
+  ): Promise<SubagentActivation & { messageId: MessageId }> {
+    const { root, parentSessionId, ...activation } = spec
+    if (this.ctx.agents.get(root.id) !== root || this.rootOf(root) !== root) {
+      throw new SubagentError('user subagent creation requires the exact live tree root', 'UNAUTHORIZED')
+    }
+    this.assertAdmitting(root)
+    return this.trackStartup(root, activation.signal, signal => this.locks.run(parentSessionId, async () => {
+      let restored: Activation | undefined
+      try {
+        const resolved = await this.resolveUserParent(root, parentSessionId, signal)
+        restored = resolved.restored
+        const started = await this.startLocal({
+          ...activation,
+          parent: resolved.parent,
+          signal,
+        }, currentProvider)
+        await this.releaseUserParent(restored)
+        return started
+      } catch (error: unknown) {
+        await this.releaseUserParent(restored).catch((cleanupError: unknown) => {
+          this.ctx.logger.warn(
+            `subagent user creation parent cleanup failed: ${errorChain(cleanupError)}`,
+          )
+        })
+        throw error
+      }
+    }))
+  }
+
+  /**
+   * Resolve the direct parent for a user-authored child. A cold parent is
+   * restored for maintenance only; the caller releases it after creating the child.
+   * @param root - exact live tree root.
+   * @param parentSessionId - root id or a durable descendant id.
+   * @param signal - creation cancellation.
+   * @returns the live parent Agent and an optional maintenance restoration to release.
+   */
+  private async resolveUserParent(
+    root: Agent,
+    parentSessionId: SessionId,
+    signal: AbortSignal,
+  ): Promise<{ readonly parent: Agent; readonly restored: Activation | undefined }> {
+    if (parentSessionId === root.id) return { parent: root, restored: undefined }
+    while (true) {
+      const resident = this.resident.get(parentSessionId)
+      if (resident === undefined) break
+      if (resident.root !== root) {
+        throw new SubagentError('target belongs to another subagent tree', 'UNAUTHORIZED')
+      }
+      if (resident.closing !== undefined) {
+        await resident.closing.catch(() => undefined)
+        signal.throwIfAborted()
+        continue
+      }
+      if (resident.maintenance) {
+        throw new SubagentError(
+          `subagent "${parentSessionId}" is being restored for maintenance; try again after that operation`,
+          'CONTINUATION_UNAVAILABLE',
+        )
+      }
+      const parent = activationAgent(resident)
+      if (parent === undefined) {
+        throw new SubagentError(`subagent "${parentSessionId}" is unavailable`, 'NOT_RESUMABLE')
+      }
+      return { parent, restored: undefined }
+    }
+    const restored = await this.restoreTarget(root, parentSessionId, signal, { maintenance: true })
+    return { parent: requireLocalActivation(restored).handle.agent, restored }
+  }
+
+  /** Release only the maintenance restoration created to resolve a cold user parent. */
+  private async releaseUserParent(activation: Activation | undefined): Promise<void> {
+    if (activation === undefined) return
+    await this.close(activation, () => this.finishDisposal(activation, false))
   }
 
   /** Create one local child under a name reserved before any await. */
@@ -691,7 +784,7 @@ export class SubagentManager {
           const activation = this.resident.get(childId)
           if (activation === undefined) {
             await this.validateModelSelection(this.ctx, selected, signal)
-            const restored = await this.restoreTarget(root, childId, signal, selected)
+            const restored = await this.restoreTarget(root, childId, signal, { maintenanceSelection: selected })
             await this.selectWhileMaintained(restored, selected, root, authority)
             return { selected }
           }
@@ -1420,12 +1513,19 @@ export class SubagentManager {
    * @param root - exact live subagent tree root that owns the child.
    * @param childId - durable continuable child Session id.
    * @param signal - cancellation through publication.
-   * @param maintenanceSelection - choice being recorded; it also supplies the route of a child that has none.
+   * @param options - maintenance selection or a bare maintenance restore.
    * @returns the published Activation.
    */
   private async restoreTarget(
-    root: Agent, childId: SessionId, signal: AbortSignal, maintenanceSelection?: ModelSelection,
+    root: Agent,
+    childId: SessionId,
+    signal: AbortSignal,
+    options: {
+      readonly maintenanceSelection?: ModelSelection
+      readonly maintenance?: boolean
+    } = {},
   ): Promise<Activation> {
+    const maintenance = options.maintenanceSelection !== undefined || options.maintenance === true
     return this.trackStartup(root, signal, async (signal) => {
       using source = await this.observeContinuation(childId, signal)
       this.assertAdmitting(root)
@@ -1450,14 +1550,14 @@ export class SubagentManager {
       const { ancestors, path } = await this.resolveCreationAncestry(source, signal, root)
       // Releasing a maintenance restoration cancels queued input, so leave pending input to an execution.
       const pending = source.projections?.values.inbox
-      if (maintenanceSelection !== undefined && pending !== undefined
+      if (maintenance && pending !== undefined
         && pending['next-turn'].length + pending['next-step'].length > 0) {
         throw new SubagentError(
-          `subagent "${childId}" has pending input; continue it before changing its model`,
+          `subagent "${childId}" has pending input; continue it before restoring it for maintenance`,
           'CONTINUATION_UNAVAILABLE',
         )
       }
-      const agentOptions = restorationOptions(descriptor, source.projections?.values.modelSelection?.next, maintenanceSelection)
+      const agentOptions = restorationOptions(descriptor, source.projections?.values.modelSelection?.next, options.maintenanceSelection)
       let activation: Activation
       try {
         const projectedPreset = source.projections?.values.agentPreset
@@ -1480,7 +1580,7 @@ export class SubagentManager {
             toolFilter: descriptor.toolFilter,
           },
           signal,
-          maintenance: maintenanceSelection !== undefined,
+          maintenance,
         })
       } catch (error: unknown) {
         signal.throwIfAborted()
