@@ -2072,6 +2072,63 @@ describe('continuable human steering delivery', () => {
   })
 })
 
+describe('user-authored child creation', () => {
+  it('creates a child and a grandchild under an offline parent without parent lifecycle or root notices', async () => {
+    const adapter = new MockAdapter([textResponse('first child'), textResponse('nested child')])
+    const { ctx, parent } = await setupWith(adapter)
+    parkParent(ctx, parent)
+    const starts: SubagentRunInfo[] = []
+    const ends: SubagentRunEndInfo[] = []
+    ctx.on('subagent/start', info => void starts.push(info))
+    ctx.on('subagent/end', info => void ends.push(info))
+    try {
+      const first = await ctx.subagents.startUserActivation({
+        root: parent,
+        parentSessionId: parent.id,
+        provider: 'spawn',
+        label: 'first user member',
+        prompt: message('first user task'),
+        signal: testSignal,
+        delivery: 'caller',
+      })
+      expect(first.childId).toBeTypeOf('string')
+      expect(first.messageId).toBeTypeOf('string')
+      await first.result
+      await waitNoActivation(ctx, first.childId)
+      expect(ctx.agents.get(first.childId)).toBeUndefined()
+      const rootSeq = parent.session.seq
+
+      const nested = await ctx.subagents.startUserActivation({
+        root: parent,
+        parentSessionId: first.childId,
+        provider: 'spawn',
+        label: 'nested user member',
+        prompt: message('nested user task'),
+        signal: testSignal,
+        delivery: 'caller',
+      })
+      await nested.result
+      await waitNoActivation(ctx, nested.childId)
+      expect(ctx.agents.get(first.childId)).toBeUndefined()
+      expect(parent.session.seq).toBe(rootSeq)
+
+      const loaded = await loadStoredSession(ctx.sessionPersistence, nested.childId)
+      expect(loaded.meta.parentSession).toBe(first.childId)
+      expect(hasUserText(loaded.events, 'nested user task')).toBe(true)
+      const list = await ctx.subagents.listDescendants(parent.id)
+      expect(list).toEqual(expect.arrayContaining([
+        expect.objectContaining({ kind: 'child', id: first.childId, parentId: parent.id, depth: 1, name: 'agent-1' }),
+        expect.objectContaining({ kind: 'child', id: nested.childId, parentId: first.childId, depth: 2, name: 'agent-1' }),
+      ]))
+      expect(starts.filter(info => info.id === first.childId).map(info => info.parentSessionId)).toEqual([parent.id])
+      expect(ends.filter(info => info.id === first.childId).map(info => info.parentSessionId)).toEqual([parent.id])
+      expect(starts.filter(info => info.id === nested.childId).map(info => info.parentSessionId)).toEqual([first.childId])
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+})
+
 describe('continuable child ownership', () => {
   it.each(['queue', 'steer'] as const)('delivers human %s to a resident and cold child after its creator exits', async (delivery) => {
     const releaseCreator = Promise.withResolvers<undefined>()

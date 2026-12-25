@@ -62,6 +62,8 @@ kind: "package-reference"
 
 `startActivation({ provider, label, name?, prompt, parent, signal, delivery })` 返回 `{ childId, name, messageId?, result, dispose }`。提供 `childId` 会选择本地后端，并保证返回 `messageId`。本地子级接受后续消息并支持冷恢复；外部子级只暴露一次执行，拒绝继续输入。`agentOptions` 覆盖后端支持的子级模型设置。`delivery: 'parent'` 提供面向模型的完成通知；`delivery: 'caller'` 让调用方等待结果，不发送父级通知，也不附加初始返回指导。本地父级投递需要持久化，调用方投递可以使用临时本地会话；冷恢复需要持久化与 Session 查询服务。
 
+`startUserActivation({ root, parentSessionId, provider, label, name?, prompt, agentPreset?, signal, delivery })` 是面向用户自建团队成员的受信任宿主入口，不是模型工具。它要求确切的存活普通树根，在该树内解析直接父级；冷父级只恢复为维护状态，因此不发布父级生命周期或完成通知，并在返回前释放。子级创建沿用同一套本地 activation 规则；团队界面使用 `delivery: 'caller'`，让根会话不收到自动完成通知。
+
 `rootOf(agent)` 通过托管本地 Agent 已有的 Activation 解析树根，并校验子级和树根的确切存活实例。中间创建者退出不改变该树根；同 id 替代实例不能继承成员身份。普通存活 Agent 返回自身，非托管的委派 Agent 会被拒绝。查询不会激活 Session。
 
 <a id="agent-names"></a>

@@ -1066,6 +1066,7 @@ export const LINK_MAP: Readonly<Record<string, string>> = {
   SubagentRun: 'subagent.md',
   SubagentRuntime: 'subagent.md',
   SubagentStartRequest: 'subagent.md',
+  SubagentUserStartSpec: 'subagent.md',
   AssembleContext: 'system-prompt.md',
   PromptContext: 'system-prompt.md',
   PromptContextOrderName: 'system-prompt.md',

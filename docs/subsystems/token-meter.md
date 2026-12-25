@@ -19,6 +19,8 @@ interface TokenMeasurement {
   readonly surfaceDeltaTokens: number
   /** Non-negative current request-and-response pressure. */
   readonly totalTokens: number
+  /** Presentation-only tokens added by an optional request decorator; 0 for usage baselines. */
+  readonly decorationOverheadTokens: number
   /** Total route-priced request tokens across the current surface; equals the sum of the node prices. */
   readonly surfaceTokens: number
   /** Current surface nodes in positional head-to-tail order. */
@@ -129,6 +131,10 @@ contextPressure(session: Session): Pick<ContextPressureProjection, 'pressureToke
  * `requestHeader` replaces the latest logged envelope for pressure and node
  * pricing; the node set always describes the current session surface. Every
  * call clones those positional nodes, so measurement is O(surface).
+ *
+ * The optional `modelMessageDecoration` provider's `tokenOverhead` joins
+ * `totalTokens` on heuristic baselines; a provider-usage baseline already
+ * contains the decorated request text. `surfaceTokens` stays surface-only.
  *
  * @param session - session to replay through its current durable tail.
  * @param requestHeader - optional effective request envelope replacing the latest logged header.

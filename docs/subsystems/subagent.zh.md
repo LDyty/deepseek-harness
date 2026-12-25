@@ -140,6 +140,22 @@ interface ResolvedSubagentStartRequest extends SubagentStartRequest {
 }
 ```
 
+```ts type-equiv
+/**
+ * A user-authored local child start under an explicit parent Session.
+ *
+ * The runtime resolves the direct parent inside the rooted tree and restores a
+ * cold parent only for this creation. The new child always belongs to the
+ * user's team; no model-facing tool creates it.
+ */
+interface SubagentUserStartSpec extends Omit<SubagentActivationSpec, 'parent' | 'childId'> {
+  /** Exact live ordinary Session at the root of the tree that owns the new member. */
+  readonly root: Agent
+  /** Durable Session id of the direct parent; the root id selects the root itself. */
+  readonly parentSessionId: SessionId
+}
+```
+
 ## 本地子代理与 activation
 
 只有 spawn 支持独立的 `agentPreset`；省略选择与 fork 都继承父方的活跃组装。[子级 preset 规则](../../packages/subagent/subagent/README.zh.md#restoring-child-composition)定义显式选择、事件顺序和历史恢复行为。
@@ -147,6 +163,8 @@ interface ResolvedSubagentStartRequest extends SubagentStartRequest {
 本地子级模型使用 Agent 的 `modelSelection` 投影。创建在继承历史之后、发布之前记录完整的初始选择；后续切换模型不重写 descriptor。descriptor 只记录身份字段；历史组装字段仍可读取。参见[子级模型规则](../../packages/subagent/subagent/README.zh.md#child-model-choices)。
 
 本地子代理拥有持久 Session，最多有一个在线 activation。Manager 预留身份和容量，在提供方继承父级上下文时把父级对话 fork 给子代理，并管理输入准入、冷恢复以及先子后父的释放顺序。activation 结果在资源释放和完成通知之后结算。释放操作单独报告清理失败，不会覆盖已捕获的结果。
+
+`startUserActivation()` 是用户自建团队成员的受信任宿主入口。调用方提供确切的存活根和直接父 Session；冷父级只做维护恢复，并在返回前释放，所以添加子级不会发布该父级的生命周期或完成通知。该操作不注册为模型工具。团队宿主使用 `delivery: 'caller'`，让完成通知不进入根会话。
 
 ## Agent 名称
 
@@ -457,6 +475,21 @@ startActivation(spec: SubagentActivationSpec & { readonly childId: SessionId }):
  * @returns activation with a message id only for local children.
  */
 startActivation(spec: SubagentActivationSpec): Promise<SubagentActivation>
+
+/**
+ * Start one local child under a user-selected parent Session.
+ *
+ * This is a trusted host operation for user-authored teams, not a model-facing
+ * tool. The root must be the exact live ordinary tree root. A cold direct
+ * parent is restored for maintenance and released after child creation, so the
+ * operation neither publishes the parent's lifecycle nor sends completion
+ * notices. The child follows the supplied provider and preset rules.
+ * @param spec - rooted parent selection, provider, and local child request.
+ * @returns activation with its accepted initial message id and the durable child id.
+ * @throws when the root is unavailable, the parent is outside this tree, or the
+ * provider is not a continuable local backend.
+ */
+async startUserActivation( spec: SubagentUserStartSpec, ): Promise<SubagentActivation & { readonly messageId: MessageId }>
 
 /**
  * Resolve the root shared by an Agent and its other agents in its subagent tree.

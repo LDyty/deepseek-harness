@@ -52,6 +52,20 @@ export interface SubagentActivationSpec extends Omit<SubagentStartRequest, 'labe
   readonly delivery: 'parent' | 'caller'
 }
 
+/**
+ * A user-authored local child start under an explicit parent Session.
+ *
+ * The runtime resolves the direct parent inside the rooted tree and restores a
+ * cold parent only for this creation. The new child always belongs to the
+ * user's team; no model-facing tool creates it.
+ */
+export interface SubagentUserStartSpec extends Omit<SubagentActivationSpec, 'parent' | 'childId'> {
+  /** Exact live ordinary Session at the root of the tree that owns the new member. */
+  readonly root: Agent
+  /** Durable Session id of the direct parent; the root id selects the root itself. */
+  readonly parentSessionId: SessionId
+}
+
 /** A managed execution; disposal addresses this exact activation, never a later resume. */
 export interface SubagentActivation {
   /** Stable identity of the child. */
