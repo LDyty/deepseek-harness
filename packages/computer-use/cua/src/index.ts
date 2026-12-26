@@ -586,10 +586,23 @@ function installCuaRuntime(ctx: Context, config: CuaConfig, backend: CuaBackend,
   }, 'dsh-cua.runtime')
 }
 
+/** Optional preset-editor policy that hides model tools for individual Agents. */
+export interface AgentToolPolicy {
+  /**
+   * Whether the Agent's current preset hides a model tool.
+   * @param agent - Agent whose preset composition is queried.
+   * @param name - Model tool name.
+   * @returns True when the provider must not register or offer this tool to the Agent.
+   */
+  denies(agent: Agent, name: string): boolean
+}
+
 declare module '@deepseek-ai/cordis' {
   interface Context {
     /** Available while the profile enables native Computer Use. */
     cuaEnabled: true
+    /** Optional preset-editor policy; absent when no preset editor provides one. */
+    agentToolPolicy: AgentToolPolicy
     /** Applied ui-cua preference for the active native provider. */
     cuaInputPreference: {
       blocked: Volatile<boolean>

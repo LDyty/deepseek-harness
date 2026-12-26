@@ -122,9 +122,19 @@ var cua = connectCua(() => tools.cua);
     // The preset registry is optional; while none is mounted no Agent runs the configured preset.
     const modeOf = (agent: Agent): 'raw' | 'program' =>
       base.get('agentPresets')?.composedPreset(agent.ctx) === config.agentPreset ? 'raw' : 'program'
+    const policyDenies = (agent: Agent): boolean => {
+      const policy = base.get('agentToolPolicy')
+      if (policy === undefined) return false
+      try {
+        return policy.denies(agent, 'cua_run_code') || policy.denies(agent, 'cua')
+      } catch (error) {
+        base.logger.warn(`CUA tool policy check failed: ${String(error)}`)
+        return false
+      }
+    }
     const sync = (agent: Agent): void => {
       const mode = modeOf(agent)
-      const source = mode === 'raw' ? tool : program
+      const source = policyDenies(agent) ? undefined : mode === 'raw' ? tool : program
       let entry = scopes.get(agent)
       if (entry?.current?.source === source) return
       if (entry?.current !== undefined) { entry.current.remove(); delete entry.current }
@@ -204,11 +214,10 @@ var cua = connectCua(() => tools.cua);
       yield initializer.dispose
       yield base.on('agent/created', async ({ agent }) => {
         if (closing) return
-        if (modeOf(agent) === 'program') {
+        if (modeOf(agent) === 'program' && !policyDenies(agent)) {
           if (runtime.uid !== null) await runtime.await()
           await initializer.await()
           await programs?.await()
-          // oxlint-disable-next-line typescript/no-unnecessary-condition -- Provider teardown can run while readiness awaits.
           if (closing) return
           if (modeOf(agent) === 'program' && program === undefined) {
             throw new Error('CUA program tool is unavailable; restore its private runtime and workingDirectory services, or reload the provider')
@@ -222,6 +231,10 @@ var cua = connectCua(() => tools.cua);
       })
       yield base.inject(['agentPresets'], (registry) => {
         registry.effect(() => () => { if (!closing) resyncAll() }, 'cua.preset-registry')
+        resyncAll()
+      }).dispose
+      yield base.inject(['agentToolPolicy'], (registry) => {
+        registry.effect(() => () => { if (!closing) resyncAll() }, 'cua.tool-policy')
         resyncAll()
       }).dispose
       yield () => {

@@ -124,6 +124,22 @@ it('gives every Agent off the configured preset a program tool without changing 
   expect(ctx.get('cuaPrograms')).toBeUndefined()
 })
 
+it('honors the optional per-Agent tool policy before registering CUA', async () => {
+  const { ctx, create } = await setup()
+  await ctx.plugin(provider, {})
+  ctx.provide('agentToolPolicy', {
+    denies(_agent, name) {
+      return name === 'cua_run_code' || name === 'cua'
+    },
+  })
+  const standard = await create('cua-policy-standard', 'standard')
+  expect(ctx.tools.get('cua_run_code', standard.agent)).toBeUndefined()
+  expect(await cuaPrompts(ctx, standard.agent)).toEqual([])
+  const ptc = await create('cua-policy-ptc', 'ptc')
+  expect(ctx.tools.get('cua', ptc.agent)).toBeUndefined()
+  expect(await cuaPrompts(ctx, ptc.agent)).toEqual([])
+})
+
 it('skips the standalone environment reminder when a fork uses raw CUA', async () => {
   const { ctx, create } = await setup()
   await ctx.plugin(provider, {})
