@@ -129,6 +129,17 @@ describe('list_agents', () => {
     ] })
   })
 
+  it('uses a configured root name in the root row', async () => {
+    const { ctx, parent } = await setup([])
+    ctx.subagents.setRootName(parent.id, 'boss')
+    const result = await callTool(ctx, 'list_agents', {}, parent)
+    expect(result.isError).toBe(false)
+    expect(text(result)).toBe('Subagent capacity: running=0, limit=8\nboss [inactive] — root agent')
+    expect(result.isError ? undefined : result.value).toEqual({ running: 0, limit: 8, agents: [
+      { name: 'boss', status: 'inactive', description: 'root agent' },
+    ] })
+  })
+
   it('omits external leaves without diagnostics', async () => {
     const { ctx, parent } = await setup([])
     parent.session.append('subagent/catalog', {

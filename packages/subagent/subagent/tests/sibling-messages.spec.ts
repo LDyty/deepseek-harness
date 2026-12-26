@@ -451,6 +451,36 @@ describe('agent names', () => {
     await settled(ctx, leaf.childId)
   })
 
+  it('uses a configured root name for identity, parent paths, resolution, and reserved child names', async () => {
+    const { ctx, parent } = await setup({ branch: ['hang'] })
+    ctx.subagents.setRootName(parent.id, 'boss')
+    expect(ctx.subagents.namesOf(parent)).toEqual({ self: 'boss' })
+    expect(ctx.subagents.rootNameOf(parent)).toBe('boss')
+    await expect(startNamed(ctx, parent, 'branch', 'boss')).rejects.toMatchObject({ code: 'INVALID_AGENT_NAME' })
+    const branch = await startNamed(ctx, parent, 'branch', 'reviewer')
+    const branchAgent = await running(ctx, branch.childId)
+    expect(ctx.subagents.namesOf(branchAgent)).toEqual({ self: 'reviewer', parent: 'boss' })
+    const resolve = (name: string) => ctx.subagents.resolveName(branchAgent, name, signal)
+    expect(await Promise.all(['boss', 'lead', 'reviewer'].map(resolve)))
+      .toEqual([parent.id, parent.id, branch.childId])
+    await expect(ctx.subagents.resolveName(branchAgent, 'boss/missing', signal))
+      .rejects.toMatchObject({ code: 'AGENT_NAME_NOT_FOUND' })
+    ctx.subagents.interrupt(branch.childId, { kind: 'ancestor', agent: parent })
+    await settled(ctx, branch.childId)
+    ctx.subagents.setRootName(parent.id, 'lead')
+    expect(ctx.subagents.namesOf(parent)).toEqual({ self: 'lead' })
+    expect(() => { ctx.subagents.setRootName(parent.id, 'Boss') }).toThrow()
+  })
+
+  it('skips a configured root name when choosing an automatic child name', async () => {
+    const { ctx, parent } = await setup({ auto: ['hang'] })
+    ctx.subagents.setRootName(parent.id, 'agent-1')
+    const child = await startNamed(ctx, parent, 'auto')
+    expect(child.name).toBe('agent-2')
+    ctx.subagents.interrupt(child.childId, { kind: 'ancestor', agent: parent })
+    await settled(ctx, child.childId)
+  })
+
   it('restores a cold member\'s path from the catalogs along its creation chain', async () => {
     const { ctx, parent } = await setup({ branch: ['hang'], leaf: [textResponse('first'), 'hang'] })
     const branch = await startNamed(ctx, parent, 'branch', 'reviewer')

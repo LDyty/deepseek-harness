@@ -1,7 +1,8 @@
 /**
  * Model-facing agent names. Each child's name is unique among its creator's
  * children and is recorded in the creator's catalog; a member's full name is
- * the slash-separated path of names from the root, whose own name is `lead`.
+ * the slash-separated path of names from the root, whose own name defaults to
+ * `lead` and can be configured per tree.
  *
  * @module @deepseek-ai/dsh-subagent/names
  */
@@ -9,7 +10,7 @@
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { SubagentError } from './error.ts'
 
-/** The root agent's fixed name; no child may take it. */
+/** The default root agent name and compatibility alias; no child may take it. */
 export const ROOT_AGENT_NAME = 'lead'
 
 /** One lower-case segment of at most 32 characters, so a 36-character UUID never matches. */
@@ -22,6 +23,17 @@ const NAME_PATTERN = /^[a-z][a-z0-9-]{0,31}$/u
  */
 export function isAgentName(value: string): boolean {
   return NAME_PATTERN.test(value) && value !== ROOT_AGENT_NAME
+}
+
+/**
+ * Whether a string is a valid configured root agent name. Root names use the
+ * same 1–32 character lower-case pattern as child names and may be the default
+ * `lead`; a configured value never contains Chinese or a slash.
+ * @param value - candidate root name.
+ * @returns true for 1–32 lower-case letters, digits, or hyphens starting with a letter.
+ */
+export function isRootAgentName(value: string): boolean {
+  return NAME_PATTERN.test(value)
 }
 
 /**
@@ -39,10 +51,11 @@ export function joinAgentPath(parentPath: string | undefined, name: string | und
  * Select the model-facing name of one tree member.
  * @param path - the member's path; `''` for the root and undefined for unnamed history.
  * @param id - the member's Session id, used when no complete path exists.
- * @returns `lead`, the full path, or the Session id.
+ * @param rootName - configured root name for an empty path; defaults to the compatibility name `lead`.
+ * @returns the root name, the full path, or the Session id.
  */
-export function agentAddress(path: string | undefined, id: string): string {
-  if (path === '') return ROOT_AGENT_NAME
+export function agentAddress(path: string | undefined, id: string, rootName = ROOT_AGENT_NAME): string {
+  if (path === '') return rootName
   return path ?? id
 }
 
@@ -72,22 +85,32 @@ export class SiblingNameReservations {
    * @param parent - exact live creator whose catalog receives the name.
    * @param committed - names already recorded in the creator's catalog.
    * @param requested - requested name; omission selects the first free `agent-N`.
+   * @param reservedRootName - configured root name that no child may take; defaults to the compatibility name `lead`.
    * @returns the claimed name and its release.
    * @throws {@link SubagentError} `INVALID_AGENT_NAME` or `DUPLICATE_AGENT_NAME`.
    */
-  reserve(parent: Agent, committed: ReadonlySet<string>, requested?: string): SiblingNameReservation {
+  reserve(
+    parent: Agent,
+    committed: ReadonlySet<string>,
+    requested?: string,
+    reservedRootName = ROOT_AGENT_NAME,
+  ): SiblingNameReservation {
     const pending = this.pending.get(parent) ?? new Set<string>()
     const taken = (name: string): boolean => committed.has(name) || pending.has(name)
+    const reserved = new Set([ROOT_AGENT_NAME, reservedRootName])
     let name: string
     if (requested === undefined) {
       let ordinal = 1
-      while (taken(`agent-${ordinal}`)) ordinal++
+      while (taken(`agent-${ordinal}`) || reserved.has(`agent-${ordinal}`)) ordinal++
       name = `agent-${ordinal}`
     } else {
-      if (!isAgentName(requested)) {
+      if (!isAgentName(requested) || reserved.has(requested)) {
+        const reservedHint = reservedRootName === ROOT_AGENT_NAME
+          ? `"${ROOT_AGENT_NAME}"`
+          : `"${ROOT_AGENT_NAME}" and the root agent name "${reservedRootName}"`
         throw new SubagentError(
           `agent name ${JSON.stringify(requested)} is invalid; use 1-32 lower-case letters, digits, or hyphens `
-          + `starting with a letter, other than "${ROOT_AGENT_NAME}"`,
+          + `starting with a letter, other than ${reservedHint}`,
           'INVALID_AGENT_NAME',
         )
       }

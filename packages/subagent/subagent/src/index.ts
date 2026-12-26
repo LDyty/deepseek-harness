@@ -77,7 +77,7 @@ import { listDescendants as listSubagentDescendants, resolveAgentPath } from './
 import type { SubagentDescendantListEntry } from './list-children.ts'
 import { subagentIdentityProjectionDefinition, subagentTimingProjectionDefinition } from './projection.ts'
 import { subagentCatalogProjectionDefinition } from './catalog.ts'
-import { ROOT_AGENT_NAME } from './names.ts'
+import { isRootAgentName, ROOT_AGENT_NAME } from './names.ts'
 
 export type {} from './catalog.ts'
 export type {} from './projection.ts'
@@ -204,6 +204,8 @@ export class SubagentRuntime extends TypertRemoteService {
   static inject = ['workingDirectory', 'sessionProjections']
   private providers = new Map<string, SubagentProvider>()
   private manager: SubagentManager | undefined
+  /** Trusted per-root model-facing names; absent entries use the compatibility name. */
+  private readonly rootNames = new Map<SessionId, string>()
   /**
    * The contained lifecycle-edge publisher. Built here because scoped dispatch
    * keys its carrier by this exact service instance, whose own context filter
@@ -226,6 +228,7 @@ export class SubagentRuntime extends TypertRemoteService {
       const manager = new SubagentManager(childCtx, {
         identityOf: session => identityProjection.stateOf(session).identity,
         catalogOf: session => subagentCatalogProjectionDefinition.wire.view(catalogProjection.stateOf(session)),
+        rootNameOf: rootId => this.rootNames.get(rootId) ?? ROOT_AGENT_NAME,
         emitLifecycle: this.emitLifecycle,
       }, () => this.maxActiveSubagents)
       this.manager = manager
@@ -239,6 +242,37 @@ export class SubagentRuntime extends TypertRemoteService {
   /** Current concurrency limit shared by all descendants in each subagent tree. */
   get maxActiveSubagents(): number {
     return this.config.maxActiveSubagents.get()
+  }
+
+  /**
+   * Configure the model-facing name of one tree root. Trusted host plugins call
+   * this for user-authored teams; a value equal to the compatibility name
+   * clears the override. The name is rejected unless it uses the same
+   * lower-case letters, digits, and hyphens as child names, 1–32 characters
+   * starting with a letter.
+   * @param rootId - durable Session id of the tree root.
+   * @param name - configured root name.
+   * @throws SubagentError `INVALID_AGENT_NAME` for an unsupported name.
+   */
+  setRootName(rootId: SessionId, name: string): void {
+    if (!isRootAgentName(name)) {
+      throw new SubagentError(
+        'root agent name must use 1-32 lower-case letters, digits, or hyphens starting with a letter',
+        'INVALID_AGENT_NAME',
+      )
+    }
+    if (name === ROOT_AGENT_NAME) this.rootNames.delete(rootId)
+    else this.rootNames.set(rootId, name)
+  }
+
+  /**
+   * Resolve the configured model-facing name of the tree that owns an Agent.
+   * @param agent - exact live root or resident tree member.
+   * @returns the configured root name, or the compatibility name `lead`.
+   */
+  rootNameOf(agent: Agent): string {
+    const root = this.rootOf(agent)
+    return this.rootNames.get(root.id) ?? ROOT_AGENT_NAME
   }
 
   /**
@@ -354,8 +388,9 @@ export class SubagentRuntime extends TypertRemoteService {
 
   /**
    * Report the model-facing names of a live tree member and its direct creator.
-   * The root is `lead`; a descendant is the slash-separated path of names from
-   * the root, or its Session id when it or a creator below the root has no name.
+   * The root uses its configured name (default `lead`); a descendant is the
+   * slash-separated path of names from the root, or its Session id when it or a
+   * creator below the root has no name.
    * @param agent - exact live root or resident tree member.
    * @returns the member's name and, for a descendant, its creator's name.
    * @throws when the caller or its runtime owner is unavailable.
@@ -365,15 +400,16 @@ export class SubagentRuntime extends TypertRemoteService {
   }
 
   /**
-   * Resolve a model-supplied agent reference within the caller's tree. `lead`
-   * selects the root and a slash-separated path is looked up through the
-   * catalogs along it. Any other text that is not a name in the tree is
-   * returned as a Session id, because a single token can be one; a
-   * slash-separated address never is, so an unmatched path fails instead of
-   * reaching a member lookup as an unknown id. Resolution grants no authority:
-   * messaging, interruption, and assignment authorize the result.
+   * Resolve a model-supplied agent reference within the caller's tree. The
+   * configured root name and the compatibility alias `lead` select the root;
+   * a slash-separated path is looked up through the catalogs along it. Any
+   * other text that is not a name in the tree is returned as a Session id,
+   * because a single token can be one; a slash-separated address never is, so
+   * an unmatched path fails instead of reaching a member lookup as an unknown
+   * id. Resolution grants no authority: messaging, interruption, and assignment
+   * authorize the result.
    * @param caller - exact live Agent whose tree root anchors the lookup.
-   * @param name - `lead`, a full name from the root, or a Session id.
+   * @param name - the configured root name, `lead`, a full name from the root, or a Session id.
    * @param signal - cancellation forwarded to each catalog read.
    * @returns the referenced Session id.
    * @throws {@link SubagentError} `AGENT_NAME_NOT_FOUND` when a path names no member;
@@ -381,7 +417,7 @@ export class SubagentRuntime extends TypertRemoteService {
    */
   async resolveName(caller: Agent, name: string, signal: AbortSignal): Promise<SessionId> {
     const root = this.rootOf(caller)
-    if (name === ROOT_AGENT_NAME) return root.id
+    if (name === ROOT_AGENT_NAME || name === (this.rootNames.get(root.id) ?? ROOT_AGENT_NAME)) return root.id
     const resolved = await resolveAgentPath(this.ctx, root.id, name, signal)
     if (resolved !== undefined) return resolved
     if (name.includes('/')) {

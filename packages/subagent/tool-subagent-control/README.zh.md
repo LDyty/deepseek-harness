@@ -44,7 +44,7 @@ kind: "package-reference"
 
 ### send_message
 
-向同一 subagent 树中的另一个 agent 发送消息。`agent` 接受 `list_agents` 中的名称：根为 `lead`，其他成员为完整名称，例如 `reviewer/checker`。不是树中名称的文本按 Session id 处理，因此 Session id 同样可用，包括以 Session id 列出的成员。调用方必须是在线根代理或驻留的可继续子代理。工作中的目标在下一步接收 Steer 输入；不活跃目标开始或恢复一个轮次。只恢复目标，其创建祖先保持离线。成功返回收件箱接受结果（`messageId`），不返回回复。自身、无关树、不支持的目标、未知名称或 id、不可用历史和被拒绝的输入都会返回错误。
+向同一 subagent 树中的另一个 agent 发送消息。`agent` 接受 `list_agents` 中的名称：配置的根代理名称（默认 `lead`）或其他成员的完整名称，例如 `reviewer/checker`；兼容别名 `lead` 也可到达根。不是树中名称的文本按 Session id 处理，因此 Session id 同样可用，包括以 Session id 列出的成员。调用方必须是在线根代理或驻留的可继续子代理。工作中的目标在下一步接收 Steer 输入；不活跃目标开始或恢复一个轮次。只恢复目标，其创建祖先保持离线。成功返回收件箱接受结果（`messageId`），不返回回复。自身、无关树、不支持的目标、未知名称或 id、不可用历史和被拒绝的输入都会返回错误。
 
 ### interrupt_agent
 
@@ -59,7 +59,7 @@ kind: "package-reference"
 
 返回 `{ running, limit, agents }`。容量来自共享名额池，包含启动中、空闲驻留、停止中和外部子级，不包含根。调低上限后 `running` 可以超过 `limit`。该观察值不预留名额，也不由成员列表或轮次状态推算。
 
-按稳定前序列出根与所有可达的可继续后代，包括调用方。每行包含 `name`、`status`；根和可继续后代还包含 `description`。根的名称为 `lead`，描述为 `root agent`；后代的名称是其相对根的完整路径，描述是其创建标签。目录条目没有名称的子级及其下所有后代以 Session id 列出。在线状态为 `running` 或 `inactive`。外部条目被省略，且不读取其子 Session；可读的一次性子级仍作为遍历节点。未知模式与不可读目录产生状态为 `unsupported`、`corrupt` 或 `unavailable` 的行；该状态表示这一行自身的后代目录无法读取，该行本身仍可寻址。普通 Session 分叉形成独立的 subagent 树。
+按稳定前序列出根与所有可达的可继续后代，包括调用方。每行包含 `name`、`status`；根和可继续后代还包含 `description`。根携带其配置的名称（默认 `lead`），描述为 `root agent`；后代的名称是其相对根的完整路径，描述是其创建标签。目录条目没有名称的子级及其下所有后代以 Session id 列出。在线状态为 `running` 或 `inactive`。外部条目被省略，且不读取其子 Session；可读的一次性子级仍作为遍历节点。未知模式与不可读目录产生状态为 `unsupported`、`corrupt` 或 `unavailable` 的行；该状态表示这一行自身的后代目录无法读取，该行本身仍可寻址。普通 Session 分叉形成独立的 subagent 树。
 
 -----
 
@@ -127,7 +127,7 @@ kind: "package-reference"
 
 #### 模型看到什么
 
-必需的 `subagent:identity` 运行时上下文按名称标识每个 agent。其中的身份行独立于 Team 模式和工具过滤。活动根可用时，身份上下文会分别根据标准工具的获准情况提供通信与发现指引。Team 模式关闭时，获准 `send_message` 的 subagent 还会被要求在完成时把自包含结果发送给委派它的 agent，并在某项发现改变任一 agent 的下一步行动时立即通知该 agent。根看到 `You are the root agent. Your name is "lead".`，后接相同的通信与发现指引。活动根缺失时，上下文使用该 agent 的 Session id 明确报告，但不阻止独立工作。自动结果交付仍由 subagent 服务负责。根的子级名为 `reviewer`、两个工具均获准时，它看到：
+必需的 `subagent:identity` 运行时上下文按名称标识每个 agent。其中的身份行独立于 Team 模式和工具过滤。活动根可用时，身份上下文会分别根据标准工具的获准情况提供通信与发现指引。Team 模式关闭时，获准 `send_message` 的 subagent 还会被要求在完成时把自包含结果发送给委派它的 agent，并在某项发现改变任一 agent 的下一步行动时立即通知该 agent。根在 `You are the root agent. Your name is "<root-name>".` 中看到其配置的根代理名称（默认 `lead`），后接相同的通信与发现指引。活动根缺失时，上下文使用该 agent 的 Session id 明确报告，但不阻止独立工作。自动结果交付仍由 subagent 服务负责。默认根名下的子级名为 `reviewer`、两个工具均获准时，它看到：
 
 ##### Subagent 身份
 
@@ -181,7 +181,7 @@ Use list_agents({}) to find your collaborator agents and their names.
 
 #### 模型看到什么
 
-结果以 `Subagent capacity: running=<running>, limit=<limit>` 开头。每个成员行显示为 `<name> [<status>] — <description>`；没有描述时显示为 `<name> [<status>]`。首个成员行为 `lead [<status>] — root agent`；随后是可继续后代，例如 `reviewer/checker [inactive] — Check the diff`。不可读分支显示为 `<name> [corrupt]`、`<name> [unsupported]` 或 `<name> [unavailable]`。规范值包含 `running`、`limit` 和元素为 `{ name, status, description? }` 的 `agents` 数组。状态描述轮次活动，不表示任务完成、成功或失败。
+结果以 `Subagent capacity: running=<running>, limit=<limit>` 开头。每个成员行显示为 `<name> [<status>] — <description>`；没有描述时显示为 `<name> [<status>]`。首个成员行为 `<root-name> [<status>] — root agent`（默认 `lead`）；随后是可继续后代，例如 `reviewer/checker [inactive] — Check the diff`。不可读分支显示为 `<name> [corrupt]`、`<name> [unsupported]` 或 `<name> [unavailable]`。规范值包含 `running`、`limit` 和元素为 `{ name, status, description? }` 的 `agents` 数组。状态描述轮次活动，不表示任务完成、成功或失败。
 
 #### Token 影响
 

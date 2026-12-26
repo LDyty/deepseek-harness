@@ -35,7 +35,7 @@ import { catalogNames, establishCatalogChild, establishExternalCatalogChild } fr
 import { SubagentError } from './error.ts'
 import { requireInitialModel, restorationOptions } from './model-selection.ts'
 import type { LifecycleEmitter } from './lifecycle.ts'
-import { ROOT_AGENT_NAME, SiblingNameReservations, agentAddress, joinAgentPath, parentAgentPath } from './names.ts'
+import { SiblingNameReservations, agentAddress, joinAgentPath, parentAgentPath } from './names.ts'
 import type { SiblingNameReservation } from './names.ts'
 import type { SubagentCatalogEntry, SubagentIdentityProjection } from './projection-types.ts'
 import type { SubagentRunId } from './types.ts'
@@ -69,6 +69,8 @@ interface SubagentHost {
   identityOf(session: Session): SubagentIdentityProjection | undefined
   /** Read a live Session's direct-child catalog through the service-owned projection. */
   catalogOf(session: Session): readonly SubagentCatalogEntry[]
+  /** Resolve the model-facing name configured for one tree root. */
+  rootNameOf(rootId: SessionId): string
   /** Publish lifecycle events through the owning service's scoped dispatcher. */
   readonly emitLifecycle: LifecycleEmitter
 }
@@ -510,7 +512,11 @@ export class SubagentManager {
         established = activation
         const child = requireLocalActivation(activation).handle.agent
         const childHeader = child.session.header
-        const task = createAgentMessage(parent, agentAddress(this.pathOf(parent, ancestry.root), parent.id), spec.prompt)
+        const task = createAgentMessage(
+          parent,
+          agentAddress(this.pathOf(parent, ancestry.root), parent.id, this.host.rootNameOf(ancestry.root.id)),
+          spec.prompt,
+        )
         return await this.submitMaterialized(
           activation,
           spec.delivery !== 'caller'
@@ -636,9 +642,10 @@ export class SubagentManager {
     return { root, ancestors: [...ancestors, creator.id] }
   }
 
-  /** Claim a sibling name against the creator's committed catalog and in-flight siblings. */
+  /** Claim a sibling name against the creator's committed catalog, in-flight siblings, and root name. */
   private reserveName(parent: Agent, requested: string | undefined): SiblingNameReservation {
-    return this.names.reserve(parent, catalogNames(this.host.catalogOf(parent.session)), requested)
+    const rootName = this.host.rootNameOf(this.rootOf(parent).id)
+    return this.names.reserve(parent, catalogNames(this.host.catalogOf(parent.session)), requested, rootName)
   }
 
   /** Path of an exact live tree member: `''` for the root, undefined for unnamed history. */
@@ -649,19 +656,23 @@ export class SubagentManager {
   /**
    * Report the model-facing names of a live member and its direct creator.
    * @param agent - exact live root or resident tree member.
-   * @returns `lead` for the root, otherwise the member's and creator's names or Session ids.
+   * @returns the configured root name for the root, otherwise the member's and creator's names or Session ids.
    * @throws when the caller has no active runtime owner.
    */
   namesOf(agent: Agent): SubagentMemberNames {
     const root = this.rootOf(agent)
-    if (root === agent) return { self: ROOT_AGENT_NAME }
+    const rootName = this.host.rootNameOf(root.id)
+    if (root === agent) return { self: rootName }
     // rootOf returns another root only for the caller's own resident Activation.
     const activation = this.resident.get(agent.id) as Activation
     const parentId = activation.ancestors.at(-1) as SessionId
     const parentPath = activation.path === undefined
       ? parentId === root.id ? '' : this.resident.get(parentId)?.path
       : parentAgentPath(activation.path)
-    return { self: agentAddress(activation.path, agent.id), parent: agentAddress(parentPath, parentId) }
+    return {
+      self: agentAddress(activation.path, agent.id, rootName),
+      parent: parentPath === '' ? rootName : agentAddress(parentPath, parentId, rootName),
+    }
   }
 
   /**
@@ -677,7 +688,11 @@ export class SubagentManager {
     const root = this.rootOf(sender)
     if (sender.id === targetId) throw new SubagentError('send_message requires another agent in the subagent tree', 'UNAUTHORIZED')
     this.assertAdmitting(sender)
-    const message = createAgentMessage(sender, agentAddress(this.pathOf(sender, root), sender.id), content)
+    const message = createAgentMessage(
+      sender,
+      agentAddress(this.pathOf(sender, root), sender.id, this.host.rootNameOf(root.id)),
+      content,
+    )
     const activation = this.resident.get(sender.id)
     return this.deliverToMember(root, targetId, [...message.content], {
       signal: options.signal, delivery: 'steer', source: message.source,
