@@ -88,7 +88,7 @@ export interface SubagentActivation {
 
 /** Model-facing names of one live tree member and its direct creator. */
 export interface SubagentMemberNames {
-  /** `lead` for the root, the slash-separated path for a named descendant, otherwise the Session id. */
+  /** The configured root name for the root, the slash-separated path for a named descendant, otherwise the Session id. */
   readonly self: string
   /** The direct creator's name by the same rule; absent for the root. */
   readonly parent?: string

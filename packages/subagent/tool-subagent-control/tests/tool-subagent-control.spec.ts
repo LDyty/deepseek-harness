@@ -205,6 +205,27 @@ describe('dsh-tool-subagent-control', () => {
     expect(guidance).not.toContain(started.childId)
   })
 
+  it('renders a configured root name in root and child identity contexts', async () => {
+    const { ctx, parent } = await setup([textResponse('child done')])
+    ctx.subagents.setRootName(parent.id, 'boss')
+    const rootContext = renderContextSnapshot(await ctx.systemPrompt.assemble({ agent: parent, scope: parent }))
+    expect(rootContext).toContain('You are the root agent. Your name is "boss".')
+    const started = await ctx.subagents.startActivation({
+      delivery: 'parent',
+      provider: 'spawn',
+      label: 'configured root child',
+      prompt: [{ type: 'text', text: 'configured task' }], parent,
+      signal: testToolSignal,
+    })
+    await waitNoActivation(ctx, started.childId)
+    const loaded = await loadStoredSession(ctx.sessionPersistence, started.childId)
+    const prompt = loaded.events.find(event => event.type === 'user/message' && event.data.source.kind === 'runtime-context'
+      && event.data.content.some(block => block.type === 'text' && block.text.includes('You are a subagent delegated by agent')))
+    if (prompt?.type !== 'user/message') throw new Error('expected logged communication context')
+    expect(text(prompt.data)).toContain('You are a subagent delegated by agent "boss".\nYour name is "agent-1".\n'
+      + 'The root agent of your collaboration tree is "boss".')
+  })
+
   it.each([
     { name: 'send_message', instruction: 'use send_message to send a self-contained result to the agent that delegated you', other: 'Use list_agents' },
     { name: 'send_message', instruction: 'To message other agents', other: 'Use list_agents' },

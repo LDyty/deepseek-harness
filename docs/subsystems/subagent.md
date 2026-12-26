@@ -168,12 +168,12 @@ A local child has a durable Session and at most one live activation. The manager
 
 ## Agent names
 
-Session ids remain the only execution identity for routing, authorization, persistence, and task ownership; names are model-facing references. `SubagentActivation.name` is the child's full name, and `listDescendants()` rows carry it as `path` when every link from the root is named. `namesOf(agent)` reports the names of a live member and its direct creator; the root is `lead`. `resolveName(caller, name, signal)` returns the Session id for `lead` or a full name; any other text that names no member is returned unchanged as a Session id, while a slash-separated address that names no member fails with `AGENT_NAME_NOT_FOUND`. Callers authorize the result; resolution grants no authority. The [package README](../../packages/subagent/subagent/README.md#agent-names) defines the name rule, defaults, failures, and catalog persistence.
+Session ids remain the only execution identity for routing, authorization, persistence, and task ownership; names are model-facing references. `SubagentActivation.name` is the child's full name, and `listDescendants()` rows carry it as `path` when every link from the root is named. `namesOf(agent)` reports the names of a live member and its direct creator; the root uses its configured name (default `lead`). `resolveName(caller, name, signal)` returns the Session id for the configured root name, its `lead` alias, or a full name; any other text that names no member is returned unchanged as a Session id, while a slash-separated address that names no member fails with `AGENT_NAME_NOT_FOUND`. Callers authorize the result; resolution grants no authority. The [package README](../../packages/subagent/subagent/README.md#agent-names) defines the name rule, defaults, failures, and catalog persistence.
 
 ```ts type-equiv
 /** Model-facing names of one live tree member and its direct creator. */
 interface SubagentMemberNames {
-  /** `lead` for the root, the slash-separated path for a named descendant, otherwise the Session id. */
+  /** The configured root name for the root, the slash-separated path for a named descendant, otherwise the Session id. */
   readonly self: string
   /** The direct creator's name by the same rule; absent for the root. */
   readonly parent?: string
@@ -454,6 +454,25 @@ Named provider registry with managed activations, durable discovery, and local c
 
 ```ts cordis-catalog
 /**
+ * Configure the model-facing name of one tree root. Trusted host plugins call
+ * this for user-authored teams; a value equal to the compatibility name
+ * clears the override. The name is rejected unless it uses the same
+ * lower-case letters, digits, and hyphens as child names, 1–32 characters
+ * starting with a letter.
+ * @param rootId - durable Session id of the tree root.
+ * @param name - configured root name.
+ * @throws SubagentError `INVALID_AGENT_NAME` for an unsupported name.
+ */
+setRootName(rootId: SessionId, name: string): void
+
+/**
+ * Resolve the configured model-facing name of the tree that owns an Agent.
+ * @param agent - exact live root or resident tree member.
+ * @returns the configured root name, or the compatibility name `lead`.
+ */
+rootNameOf(agent: Agent): string
+
+/**
  * Resolve a delegation tool's depth policy against the current user setting.
  * @param configured - Explicit tool limit, or provider-managed for external delegation.
  * @returns The numeric limit, or undefined when the provider owns depth enforcement.
@@ -506,8 +525,9 @@ capacityOf(caller: Agent): SubagentCapacity
 
 /**
  * Report the model-facing names of a live tree member and its direct creator.
- * The root is `lead`; a descendant is the slash-separated path of names from
- * the root, or its Session id when it or a creator below the root has no name.
+ * The root uses its configured name (default `lead`); a descendant is the
+ * slash-separated path of names from the root, or its Session id when it or a
+ * creator below the root has no name.
  * @param agent - exact live root or resident tree member.
  * @returns the member's name and, for a descendant, its creator's name.
  * @throws when the caller or its runtime owner is unavailable.
@@ -515,15 +535,16 @@ capacityOf(caller: Agent): SubagentCapacity
 namesOf(agent: Agent): SubagentMemberNames
 
 /**
- * Resolve a model-supplied agent reference within the caller's tree. `lead`
- * selects the root and a slash-separated path is looked up through the
- * catalogs along it. Any other text that is not a name in the tree is
- * returned as a Session id, because a single token can be one; a
- * slash-separated address never is, so an unmatched path fails instead of
- * reaching a member lookup as an unknown id. Resolution grants no authority:
- * messaging, interruption, and assignment authorize the result.
+ * Resolve a model-supplied agent reference within the caller's tree. The
+ * configured root name and the compatibility alias `lead` select the root;
+ * a slash-separated path is looked up through the catalogs along it. Any
+ * other text that is not a name in the tree is returned as a Session id,
+ * because a single token can be one; a slash-separated address never is, so
+ * an unmatched path fails instead of reaching a member lookup as an unknown
+ * id. Resolution grants no authority: messaging, interruption, and assignment
+ * authorize the result.
  * @param caller - exact live Agent whose tree root anchors the lookup.
- * @param name - `lead`, a full name from the root, or a Session id.
+ * @param name - the configured root name, `lead`, a full name from the root, or a Session id.
  * @param signal - cancellation forwarded to each catalog read.
  * @returns the referenced Session id.
  * @throws {@link SubagentError} `AGENT_NAME_NOT_FOUND` when a path names no member;

@@ -12,7 +12,6 @@ import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { defineTool, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
-import { ROOT_AGENT_NAME } from '@deepseek-ai/dsh-subagent'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-agent-team'
 import { registerListAgents } from './list-agents.ts'
@@ -97,7 +96,7 @@ export function apply(ctx: Context, config: Config = {}): void {
           ? `You are the root agent. Your name is ${JSON.stringify(names.self)}.`
           : `You are a subagent delegated by agent ${JSON.stringify(names.parent)}.\n`
             + `Your name is ${JSON.stringify(names.self)}.\n`
-            + `The root agent of your collaboration tree is ${JSON.stringify(ROOT_AGENT_NAME)}.`
+            + `The root agent of your collaboration tree is ${JSON.stringify(ctx.subagents.rootNameOf(agent))}.`
         const guidance = ['To message other agents, use send_message({ agent: "<agent-name>", message: "..." }).']
         // Team mode coordinates results through shared tasks, so only plain delegation asks for a report.
         if (names.parent !== undefined && ctx.get('agentTeams')?.isEnabled(agent) !== true) {

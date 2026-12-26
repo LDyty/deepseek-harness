@@ -6,7 +6,6 @@ import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 // Declares `ctx.agents`.
 import type {} from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-session'
-import { ROOT_AGENT_NAME } from '@deepseek-ai/dsh-subagent'
 import type { SubagentDescendantListEntry } from '@deepseek-ai/dsh-subagent'
 
 
@@ -100,7 +99,7 @@ export function registerListAgents(ctx: Context): ToolDefinition {
       return {
         ...ctx.subagents.capacityOf(parent),
         agents: [
-          { name: ROOT_AGENT_NAME, status: statusOf(ctx.agents, root.id), description: 'root agent' },
+          { name: ctx.subagents.rootNameOf(root), status: statusOf(ctx.agents, root.id), description: 'root agent' },
           ...entries
             .map(entry => project(ctx.agents, entry))
             .filter(entry => entry !== undefined),
