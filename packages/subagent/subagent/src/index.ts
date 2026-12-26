@@ -333,7 +333,6 @@ export class SubagentRuntime extends TypertRemoteService {
     if (this.ctx.get('agents')?.get(spec.root.id) !== spec.root) {
       throw new SubagentError('user-authored child creation requires the exact live tree root', 'UNAUTHORIZED')
     }
-    if (spec.outputSchema !== undefined) assertObjectJsonSchema(spec.outputSchema)
     return manager.startUserLocal(spec, () => {
       this.assertProviderCurrent(provider)
       return provider
@@ -701,7 +700,7 @@ export class SubagentRuntime extends TypertRemoteService {
   /** Reject the first requested capability that the provider lacks. */
   private assertCapabilities(
     provider: SubagentProvider,
-    request: Pick<SubagentStartRequest, 'agentPreset' | 'agentOptions' | 'outputSchema' | 'maxDepth'>,
+    request: Pick<SubagentStartRequest, 'agentPreset' | 'agentOptions' | 'maxDepth'>,
   ): void {
     if (request.agentPreset !== undefined && (!provider.capabilities.agentPreset || provider.inheritsParentContext)) {
       throw new SubagentError(
