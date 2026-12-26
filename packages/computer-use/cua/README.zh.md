@@ -35,7 +35,7 @@ kind: "package-reference"
 
 通过提供方的 `standaloneRunCode.runtime` 配置运行时资源和启动设置，通过 `standaloneRunCode.executor` 配置程序调用上限。在其中设置 `disableNodeApi` 会被拒绝。这些设置不改变 profile 的共享 PTC 运行时。
 
-原始 `cua` 的注册使用基础 CUA 服务和 preset 选择，不依赖私有 Node 运行时，也不依赖仅供程序工具使用的 `workingDirectory`。只有程序工具所需的服务可用时，提供方才会为其他 Agent 注册 `cua_run_code`。[聊天预设](../../bundle/web-app/presets/chat.patch.yml)只允许 `web_search` 和 `web_fetch`，因此模型无法调用 `cua` 或 `cua_run_code`。只有创建使用程序形态的 Agent 时，才会等待私有运行时启动并报告其失败。修正无效设置后，显式重载已失败的插件；补齐缺失依赖会使等待中的插件继续启动。`agentPreset: false` 全局注册原始 `cua`，不创建私有运行时。
+原始 `cua` 的注册使用基础 CUA 服务和 preset 选择，不依赖私有 Node 运行时，也不依赖仅供程序工具使用的 `workingDirectory`。只有程序工具所需的服务可用时，提供方才会为其他 Agent 注册 `cua_run_code`。预设编辑器可提供可选的 `agentToolPolicy` 服务；它拒绝某个 Agent 的 `cua` 或 `cua_run_code` 时，提供方会跳过该 Agent 的 CUA 注册与指引，直到策略恢复允许。[聊天预设](../../bundle/web-app/presets/chat.patch.yml)只允许 `web_search` 和 `web_fetch`，因此模型无法调用 `cua` 或 `cua_run_code`。只有创建使用程序形态的 Agent 时，才会等待私有运行时启动并报告其失败。修正无效设置后，显式重载已失败的插件；补齐缺失依赖会使等待中的插件继续启动。`agentPreset: false` 全局注册原始 `cua`，不创建私有运行时。
 
 环境初始化时，CUA 会安装一次 `globalThis.cua`。扩展的初始化语句可以替换这个对象。模型编写的程序应直接使用初始化后的对象，不要覆盖它。需要重建损坏的环境时，在 `cua_run_code` 中执行 `process.exit(0)`；该次工具调用会因进程退出而返回失败。下一次调用启动新环境并恢复 `cua`。请重新创建其他变量，并重新选择应用和窗口。
 
