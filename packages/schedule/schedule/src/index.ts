@@ -119,8 +119,8 @@ export const DEFAULT_LIST_LIMIT = 100
 /** Largest page size of one task list request. */
 export const MAX_LIST_LIMIT = 500
 
-/** Stable refusal text for a target Session that a delegated child owns. */
-const SUBAGENT_SESSION_REFUSAL = 'This Session belongs to subagent routing, which never receives reminder delivery.'
+/** Stable refusal text for a target Session that is not a continuable subagent. */
+const SUBAGENT_SESSION_REFUSAL = 'Scheduled tasks can target an ordinary Session or a continuable subagent Session.'
 
 /** Management change announced to involved Sessions. */
 type ScheduleChangeKind = 'created' | 'updated' | 'deleted'
@@ -461,7 +461,8 @@ export class ScheduleService extends TypertRemoteService {
    * Create one task and record the acting Agent's Session as involved; the Remote form omits that Session.
    *
    * The record is built from the clock reading taken before the request joins the serialized queue. A `session`
-   * target must exist and must not belong to a delegated child; a `new_once` target reserves its Session identity.
+   * target must exist; a subagent target requires durable continuation state and an unarchived root. A `new_once`
+   * target reserves its Session identity.
    * @param request - Title, prompt, recurrence, and delivery destination.
    * @param actorSessionId - Session of the acting Agent, or undefined for a human caller.
    * @param signal - Cancellation checked before the durable write begins, including after FIFO waits.
@@ -710,8 +711,10 @@ export class ScheduleService extends TypertRemoteService {
   /**
    * Resolve a requested destination without activating a Session.
    *
-   * A `session` target must exist and must not belong to a delegated child: a live Agent answers through
-   * {@link delegationDepthOf}, and a stored Session answers through the delegation depth in its saved header.
+   * A `session` target must exist. A subagent target requires durable continuation
+   * state and a root that is not archived: a live Agent answers through
+   * {@link delegationDepthOf}, and a stored Session answers through the delegation
+   * depth in its saved header.
    * @param request - Requested destination.
    * @param signal - Cancellation of the stored Session header read.
    * @returns Stored destination; a `new_once` target reserves its Session identity here.
@@ -754,7 +757,7 @@ export class ScheduleService extends TypertRemoteService {
     }
     const agent = this.ctx.agents.get(target.sessionId)
     if (agent !== undefined) {
-      if (delegationDepthOf(agent) > 0) throw new ScheduleInputError('subagent_session', SUBAGENT_SESSION_REFUSAL)
+      if (delegationDepthOf(agent) > 0) await this.validateSubagentTarget(target.sessionId, signal)
       return
     }
     const stored = await this.ctx.sessionPersistence.stat(target.sessionId, signal === undefined ? undefined : { signal })
@@ -766,8 +769,34 @@ export class ScheduleService extends TypertRemoteService {
     if (stored === undefined) {
       if (target.kind === 'new_once') this.requireSessionCreation()
       else throw new ScheduleInputError('invalid_rule', `target Session "${target.sessionId}" does not exist.`)
-    } else if ((stored.header.delegationDepth ?? 0) > 0) {
+    } else if ((stored.header.delegationDepth ?? 0) > 0 || stored.header.origin === 'subagent') {
+      await this.validateSubagentTarget(target.sessionId, signal)
+    }
+  }
+
+  /**
+   * Accept only a continuable subagent target whose root Session is not archived.
+   * @param sessionId - Subagent Session selected as the delivery target.
+   * @param signal - Cancellation of persisted subagent ancestry reads.
+   * @throws ScheduleInputError `subagent_session` when the subagent is not continuable or its ancestry is unavailable;
+   *   `invalid_rule` when the owning root Session is archived.
+   */
+  private async validateSubagentTarget(sessionId: SessionId, signal?: AbortSignal): Promise<void> {
+    const subagents = this.ctx.get('subagents')
+    if (subagents === undefined) throw new ScheduleInputError('subagent_session', SUBAGENT_SESSION_REFUSAL)
+    let scheduled
+    try {
+      scheduled = await subagents.scheduledSessionOf(sessionId, signal)
+    } catch (error: unknown) {
+      signal?.throwIfAborted()
+      throw new ScheduleInputError('subagent_session', SUBAGENT_SESSION_REFUSAL, { cause: error })
+    }
+    if (scheduled.kind !== 'subagent' || !scheduled.continuable) {
       throw new ScheduleInputError('subagent_session', SUBAGENT_SESSION_REFUSAL)
+    }
+    if (this.ctx.get('workspaceRegistry')?.archivedSessionIds.includes(scheduled.rootSessionId) === true) {
+      throw new ScheduleInputError('invalid_rule',
+        `the root Session "${scheduled.rootSessionId}" of target subagent Session "${sessionId}" is archived.`)
     }
   }
 

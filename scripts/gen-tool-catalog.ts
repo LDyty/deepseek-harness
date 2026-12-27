@@ -559,9 +559,9 @@ const TOOL_PACKAGES: ToolPackage[] = [
     },
     note:
       'A preset or Agent scope mounts this package and decides which agents receive its tools. '
-      + 'Management reads and writes Host tasks by id across Sessions. '
-      + 'Tasks store an RFC 5545 recurrence and an existing, first-created-and-reused, or per-run-new Session target. '
-      + 'Delegated subagents cannot call these tools.',
+      + 'Root callers read and write Host tasks by id across Sessions; a continuable delegated subagent can manage '
+      + 'only tasks targeting its own Session. '
+      + 'Tasks store an RFC 5545 recurrence and an existing, first-created-and-reused, or per-run-new Session target.',
   },
   {
     pkg: '@deepseek-ai/dsh-tool-lsp',

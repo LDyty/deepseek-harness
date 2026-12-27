@@ -43,7 +43,7 @@ import type {
   SubagentInterruptAuthority, SubagentCapacity, SubagentProvider,
   SubagentActivationSpec, SubagentActivation, SubagentMemberNames, SubagentStartRequest, SubagentRun,
   SubagentSendMessageOptions, SubagentResult, SubagentRunInfo, ResolvedSubagentStartRequest,
-  SubagentUserStartSpec,
+  SubagentUserStartSpec, SubagentScheduledSession,
 } from './types.ts'
 import type { SubagentDelivery } from './control-types.ts'
 import { ActivationPool, ChildLock, activationAgent, captureLocalResult, foldLocalResult, observeLocalFailure, requireLocalActivation } from './activation.ts'
@@ -55,6 +55,8 @@ type ChildDeliveryOptions = {
   readonly delivery: SubagentDelivery
   readonly source: MessageSource
   readonly signal: AbortSignal
+  /** Result recipient for a child restored by this delivery; omission keeps the historical parent delivery. */
+  readonly resultDelivery?: 'parent' | 'caller'
   /** Recheck the original model caller at final inbox admission. */
   readonly authorize?: () => void
   /** Record successful inbox admission before another asynchronous operation can intervene. */
@@ -803,6 +805,78 @@ export class SubagentManager {
   }
 
   /**
+   * Identify the durable continuation mode and tree root of a Session without activating a Session or Agent.
+   * A live Session reads the runtime identity projection; a stored Session reads its header and descriptor.
+   * @param sessionId - Session whose scheduled-delivery eligibility is inspected.
+   * @param signal - cancellation for persisted header, descriptor, and ancestor reads.
+   * @returns an ordinary Session or a subagent with its root and continuation mode.
+   * @throws when the Session, its descriptor, or a creator header is unavailable or its ancestry is cyclic.
+   */
+  async scheduledSessionOf(sessionId: SessionId, signal?: AbortSignal): Promise<SubagentScheduledSession> {
+    const effective = signal ?? new AbortController().signal
+    const live = this.ctx.agents.get(sessionId)
+    const liveIdentity = live === undefined ? undefined : this.host.identityOf(live.session)
+    let header = live?.session.header
+    if (header === undefined) {
+      header = (await this.requirePersistence().stat(sessionId, { signal: effective }))?.header
+    }
+    if (header === undefined) {
+      throw new SubagentError(`Session "${sessionId}" is unavailable`, 'NOT_RESUMABLE')
+    }
+    if (header.origin !== 'subagent' && liveIdentity === undefined) return { kind: 'ordinary' }
+    let continuable = false
+    if (liveIdentity !== undefined) {
+      continuable = liveIdentity.mode === 'continuable'
+    } else {
+      using source = await this.observeContinuation(sessionId, effective)
+      try {
+        continuable = foldSubagentDescriptor(source.events.slice(source.inheritedEventCount))?.mode === 'continuable'
+      } catch (error: unknown) {
+        // Corrupt or unsupported continuation history cannot accept scheduled input.
+        void error
+      }
+    }
+    let current = header
+    const seen = new Set<SessionId>([sessionId])
+    while (current.origin === 'subagent' && current.parentSession !== undefined) {
+      const parentId = brandString<SessionId>(current.parentSession)
+      if (seen.has(parentId)) throw new SubagentError('cyclic subagent creation ancestry', 'UNAUTHORIZED')
+      seen.add(parentId)
+      const parentHeader = this.ctx.agents.get(parentId)?.session.header
+        ?? (await this.requirePersistence().stat(parentId, { signal: effective }))?.header
+      if (parentHeader === undefined) {
+        throw new SubagentError(`subagent "${sessionId}" has an unavailable creator`, 'NOT_RESUMABLE')
+      }
+      current = parentHeader
+    }
+    return { kind: 'subagent', rootSessionId: current.id, continuable }
+  }
+
+  /**
+   * Deliver one queue message to a continuable child through its exact live tree root.
+   * The root may differ from the child's direct creator; only the target child is restored.
+   * @param root - exact live tree root that owns the target.
+   * @param childId - durable continuable subagent Session id.
+   * @param content - model-visible prompt blocks.
+   * @param options - durable source and cancellation before inbox acceptance.
+   * @returns the accepted durable message id.
+   */
+  async deliverScheduledPrompt(
+    root: Agent,
+    childId: SessionId,
+    content: ContentBlock[],
+    options: Pick<ChildDeliveryOptions, 'source' | 'signal'>,
+  ): Promise<MessageId> {
+    options.signal.throwIfAborted()
+    if (this.ctx.agents.get(root.id) !== root || this.rootOf(root) !== root) {
+      throw new SubagentError('scheduled subagent delivery requires the exact live tree root', 'UNAUTHORIZED')
+    }
+    return await this.deliverToMember(root, childId, content, {
+      ...options, delivery: 'queue', resultDelivery: 'caller',
+    })
+  }
+
+  /**
    * Record a child's next selection without running it or changing user defaults.
    * A cold child is restored for maintenance only: it holds no capacity slot,
    * publishes no lifecycle events, admits no input, and closes before return.
@@ -1517,7 +1591,8 @@ export class SubagentManager {
         }
         const activation = this.resident.get(childId)
         if (activation === undefined) {
-          const restored = await this.restoreTarget(root, childId, options.signal)
+          const restored = await this.restoreTarget(root, childId, options.signal,
+            options.resultDelivery === undefined ? {} : { resultDelivery: options.resultDelivery })
           return { messageId: await this.submitMaterialized(restored, content, options, root) }
         }
         if (activation.root !== root) throw new SubagentError('target belongs to another subagent tree', 'UNAUTHORIZED')
@@ -1561,6 +1636,7 @@ export class SubagentManager {
     options: {
       readonly maintenanceSelection?: ModelSelection
       readonly maintenance?: boolean
+      readonly resultDelivery?: 'parent' | 'caller'
     } = {},
   ): Promise<Activation> {
     const maintenance = options.maintenanceSelection !== undefined || options.maintenance === true
@@ -1619,6 +1695,7 @@ export class SubagentManager {
           },
           signal,
           maintenance,
+          ...(options.resultDelivery === undefined ? {} : { delivery: options.resultDelivery }),
         })
       } catch (error: unknown) {
         signal.throwIfAborted()

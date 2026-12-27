@@ -14,7 +14,7 @@ import type {} from '@deepseek-ai/dsh-attachment'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import type { Scoped } from '@deepseek-ai/dsh-scope'
-import type { ContentBlock, MessageId, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock, MessageId, MessageSource, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { Agent, ModelSelection } from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { canonicalClientTimeZone } from '@deepseek-ai/dsh-util-time'
@@ -43,6 +43,7 @@ import type {
   SubagentSendMessageOptions,
   SubagentStartRequest,
   SubagentUserStartSpec,
+  SubagentScheduledSession,
 } from './types.ts'
 import { SubagentError } from './error.ts'
 import { assertSubagentMaxDepth } from './depth.ts'
@@ -77,6 +78,7 @@ export type {
   SubagentStopReason,
   SubagentStopReasonMap,
   SubagentUserStartSpec,
+  SubagentScheduledSession,
 } from './types.ts'
 export {
   foldSubagentDescriptor,
@@ -337,6 +339,42 @@ export class SubagentRuntime extends TypertRemoteService {
       this.assertProviderCurrent(provider)
       return provider
     })
+  }
+
+  /**
+   * Identify a Session as ordinary or as a subagent with its durable root and continuation mode.
+   *
+   * This trusted host read activates no Session. A live Session uses its runtime
+   * identity; a stored Session uses its header, descriptor, and creator headers.
+   * @param sessionId - Session whose scheduled-delivery eligibility is inspected.
+   * @param signal - cancellation for persisted header, descriptor, and ancestor reads.
+   * @returns an ordinary Session or a subagent with its root and continuation mode.
+   * @throws when the Session, its descriptor, or a creator header is unavailable or its ancestry is cyclic.
+   */
+  async scheduledSessionOf(sessionId: SessionId, signal?: AbortSignal): Promise<SubagentScheduledSession> {
+    return this.requireManager().scheduledSessionOf(sessionId, signal)
+  }
+
+  /**
+   * Deliver one queued scheduled-task message to a continuable subagent through its live tree root.
+   *
+   * The root is restored by the caller when cold; this operation restores the target
+   * child under that exact root and preserves the child's continuation ownership.
+   * @param root - exact live subagent tree root.
+   * @param childId - durable continuable subagent Session id.
+   * @param content - model-visible prompt blocks.
+   * @param options - durable message source and cancellation before inbox acceptance.
+   * @returns the accepted message id and the child Agent when it remains live after acceptance.
+   * @throws when the root is not the exact live tree root, the child is not continuable, or admission fails.
+   */
+  async deliverScheduledPrompt(
+    root: Agent,
+    childId: SessionId,
+    content: ContentBlock[],
+    options: { readonly source: MessageSource; readonly signal: AbortSignal },
+  ): Promise<{ readonly messageId: MessageId; readonly agent: Agent | undefined }> {
+    const messageId = await this.requireManager().deliverScheduledPrompt(root, childId, content, options)
+    return { messageId, agent: this.ctx.get('agents')?.get(childId) }
   }
 
   /**

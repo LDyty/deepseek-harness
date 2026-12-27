@@ -175,3 +175,81 @@ it('still creates a task targeting a stored top-level Session without activating
   expect(test.stat).toHaveBeenCalledWith(parentId, undefined)
   expect(test.resolve).not.toHaveBeenCalled()
 })
+
+async function setupScheduledSubagent(continuable = true) {
+  const archived: SessionId[] = []
+  const scheduledSessionOf = vi.fn(async () => ({ kind: 'subagent' as const, rootSessionId: parentId, continuable }))
+  const deliverScheduledPrompt = vi.fn()
+  const test = await harness({
+    onContext: (ctx) => {
+      contexts.push(ctx)
+      ctx.provide('subagents', { scheduledSessionOf, deliverScheduledPrompt } as never)
+      ctx.provide('workspaceRegistry', { archivedSessionIds: archived } as never)
+    },
+  })
+  const root = await agentFor(test.ctx, parentId)
+  const child = await agentFor(test.ctx, childId, { origin: 'subagent', parentSession: parentId, delegationDepth: 1 })
+  await registerTestAgent(test.ctx, child)
+  return { ...test, root, child, archived, scheduledSessionOf, deliverScheduledPrompt }
+}
+
+it('allows a task targeting a continuable subagent Session', async () => {
+  const test = await setupScheduledSubagent()
+
+  const record = await test.service.create({
+    prompt: 'Check', title: 'Check', timing: { kind: 'after', after_seconds: 60 },
+    target: { kind: 'session', sessionId: childId },
+  }, childId)
+
+  expect(record.target).toEqual({ kind: 'session', sessionId: childId })
+  expect(test.scheduledSessionOf).toHaveBeenCalledWith(childId, undefined)
+  expect(test.resolve).not.toHaveBeenCalled()
+})
+
+it('refuses a task targeting a one-shot subagent Session', async () => {
+  const test = await setupScheduledSubagent(false)
+
+  await expect(test.service.create({
+    prompt: 'Check', title: 'Check', timing: { kind: 'after', after_seconds: 60 },
+    target: { kind: 'session', sessionId: childId },
+  }, childId)).rejects.toMatchObject({ code: 'subagent_session' })
+
+  expect([...taskTable(test.ctx).entries()]).toEqual([])
+})
+
+it('delivers a scheduled task to a subagent through its tree root', async () => {
+  const test = await setupScheduledSubagent()
+  test.resolve.mockResolvedValue({ agent: test.root })
+  test.deliverScheduledPrompt.mockResolvedValue({ messageId: 'child-message', agent: test.child })
+  const record = await test.service.create({
+    prompt: 'Check', title: 'Check', timing: { kind: 'after', after_seconds: 60 },
+    target: { kind: 'session', sessionId: childId },
+  }, childId)
+
+  const result = await test.service.run({ id: record.id })
+
+  expect(result).toMatchObject({ id: record.id, target: { kind: 'session', sessionId: childId } })
+  expect(test.resolve).toHaveBeenCalledWith(parentId)
+  expect(test.resolve).not.toHaveBeenCalledWith(childId)
+  expect(test.deliverScheduledPrompt).toHaveBeenCalledWith(
+    test.root, childId,
+    [expect.objectContaining({ type: 'text' })],
+    expect.objectContaining({ source: { kind: 'schedule' } }),
+  )
+  expect(test.flush).toHaveBeenCalledWith(test.child.session)
+})
+
+it('refuses to wake a subagent whose root Session is archived', async () => {
+  const test = await setupScheduledSubagent()
+  test.resolve.mockResolvedValue({ agent: test.root })
+  const record = await test.service.create({
+    prompt: 'Check', title: 'Check', timing: { kind: 'after', after_seconds: 60 },
+    target: { kind: 'session', sessionId: childId },
+  }, childId)
+  test.archived.push(parentId)
+
+  await expect(test.service.run({ id: record.id })).rejects.toMatchObject({ code: 'schedule/target-archived' })
+
+  expect(test.resolve).not.toHaveBeenCalled()
+  expect(test.deliverScheduledPrompt).not.toHaveBeenCalled()
+})

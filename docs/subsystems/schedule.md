@@ -86,7 +86,7 @@ Custom RRULE text retains its `DTSTART` zone. The model-facing tools continue to
 
 | Target | Delivery behavior |
 |---|---|
-| `session` | Deliver to one existing Session. Arming checks inside the management FIFO that it exists, is not archived, and is not a delegated child. Delivery rechecks archived destinations. |
+| `session` | Deliver to one existing Session. Arming checks inside the management FIFO that it exists, is not archived, and, when it is a subagent, has durable continuation state and a root that is not archived. Delivery rechecks archived destinations and the subagent root. |
 | `new_once` | Reserve a Session id before first delivery, create that exact Session when needed, then store `session` and reuse it. Retries and restart keep the reservation. |
 | `new` | Create a Session per delivery. Persist `pendingDelivery.targetSessionId` before creation so a failed attempt retries the same Session. |
 
@@ -133,7 +133,7 @@ History follows append order despite clock rollback. Acknowledgment appends and 
 <a id="host-delivery"></a>
 ## Host delivery
 
-One Host timer drives active tasks. Runtime and management writes share one FIFO. Existing and reserved Sessions resolve through `schedule/resolve-agent`, so the embedding owns activation and the injected Web controller is the fallback. Reused-Session tasks hold their execution slot until the target Agent becomes idle; intervening occurrences coalesce. A `new` target permits executions beside one another. Due recurring records targeting the same existing Session share one message; `after` and `at` deliver separately.
+One Host timer drives active tasks. Runtime and management writes share one FIFO. Existing and reserved Sessions resolve through `schedule/resolve-agent`, so the embedding owns activation and the injected Web controller is the fallback. A subagent target resolves through `ctx.subagents.scheduledSessionOf`; delivery restores the tree root through that same activation path, then the Subagent runtime restores and admits the child under it with caller result delivery, so the parent Session receives no completion notice. Reused-Session tasks hold their execution slot until the target Agent becomes idle; intervening occurrences coalesce. A `new` target permits executions beside one another. Due recurring records targeting the same existing Session share one message; `after` and `at` deliver separately.
 
 Timed, manual, and source deliveries share a per-task minimum interval of 60 seconds. `newSessionIntervalSeconds` can raise it for `new` targets, up to one week. The floor uses the last receipt's `scheduledAt` when the task's stored occurrence preserves the interval, otherwise the last acknowledgment, so delivery latency does not shift the recurrence schedule. A manual or source delivery can delay the next timed delivery without changing its stored occurrence. Reads expose `executionActive` and `deliveryFloorEndsAt` only while applicable.
 
@@ -191,7 +191,8 @@ async submit(id: ScheduleId, candidate: AutomationCandidate): Promise<void>
  * Create one task and record the acting Agent's Session as involved; the Remote form omits that Session.
  *
  * The record is built from the clock reading taken before the request joins the serialized queue. A `session`
- * target must exist and must not belong to a delegated child; a `new_once` target reserves its Session identity.
+ * target must exist; a subagent target requires durable continuation state and an unarchived root. A `new_once`
+ * target reserves its Session identity.
  * @param request - Title, prompt, recurrence, and delivery destination.
  * @param actorSessionId - Session of the acting Agent, or undefined for a human caller.
  * @param signal - Cancellation checked before the durable write begins, including after FIFO waits.

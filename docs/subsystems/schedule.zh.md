@@ -86,7 +86,7 @@ RRULE 接受有界的 RFC 5545 子集，以共享的 [`rrule.ts` 解析器](../.
 
 | 目标 | 投递行为 |
 |---|---|
-| `session` | 投递到一个已有 Session。启用时在管理 FIFO 内检查其存在、未归档且不属于委托子 Agent。投递时再次检查归档状态。 |
+| `session` | 投递到一个已有 Session。启用时在管理 FIFO 内检查其存在、未归档；若它是 subagent，还要求有可续聊状态且其根 Session 未归档。投递时再次检查归档状态与 subagent 根。 |
 | `new_once` | 首次投递前预留 Session id，需要时创建该 Session，然后保存为 `session` 并复用。重试和重启保留该预留标识。 |
 | `new` | 每次投递创建 Session。创建前持久化 `pendingDelivery.targetSessionId`，使失败尝试重用同一 Session。 |
 
@@ -133,7 +133,7 @@ Remote 路由提供 `create`、`list`、`catalog`、`view`、`history`、`edit`�
 <a id="host-delivery"></a>
 ## 宿主投递
 
-一个 Host 定时器驱动活动任务。运行时与管理写入共用一个 FIFO。已有和预留 Session 通过 `schedule/resolve-agent` 解析，由嵌入环境拥有激活，已注入的 Web 控制器作为后备。复用 Session 的任务占用执行槽，直到目标 Agent 空闲；期间发生的时点会合并。`new` 目标允许多个执行并行。到期且投向相同已有 Session 的重复记录共享一条消息；`after` 和 `at` 单独投递。
+一个 Host 定时器驱动活动任务。运行时与管理写入共用一个 FIFO。已有和预留 Session 通过 `schedule/resolve-agent` 解析，由嵌入环境拥有激活，已注入的 Web 控制器作为后备。subagent 目标通过 `ctx.subagents.scheduledSessionOf` 解析；投递先经同一激活路径恢复树的根 Session，再由 Subagent runtime 在该根下恢复并准入子成员，结果按调用方交付，因此父 Session 不会收到完成通知。复用 Session 的任务占用执行槽，直到目标 Agent 空闲；期间发生的时点会合并。`new` 目标允许多个执行并行。到期且投向相同已有 Session 的重复记录共享一条消息；`after` 和 `at` 单独投递。
 
 定时、手动与 source 投递共用单任务 60 秒最小间隔。`newSessionIntervalSeconds` 可为 `new` 目标提高间隔，最多一周。任务已存发生时点保持间隔时，下界从最新回执的 `scheduledAt` 计算；否则从上次确认计算，因此投递延迟不会改变重复计划。手动或 source 投递可以延迟下一次定时投递，但不改变其已存发生时点。读取仅在适用时暴露 `executionActive` 和 `deliveryFloorEndsAt`。
 
@@ -191,7 +191,8 @@ async submit(id: ScheduleId, candidate: AutomationCandidate): Promise<void>
  * Create one task and record the acting Agent's Session as involved; the Remote form omits that Session.
  *
  * The record is built from the clock reading taken before the request joins the serialized queue. A `session`
- * target must exist and must not belong to a delegated child; a `new_once` target reserves its Session identity.
+ * target must exist; a subagent target requires durable continuation state and an unarchived root. A `new_once`
+ * target reserves its Session identity.
  * @param request - Title, prompt, recurrence, and delivery destination.
  * @param actorSessionId - Session of the acting Agent, or undefined for a human caller.
  * @param signal - Cancellation checked before the durable write begins, including after FIFO waits.

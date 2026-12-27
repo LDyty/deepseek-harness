@@ -1,7 +1,7 @@
 import { mountWorkingDirectoryFixture } from './working-directory-fixture.ts'
 /**
- * A preset-mounted Schedule tool reaches a delegated child, and the tool
- * refuses the child's call before the Host Schedule service stores a task.
+ * A preset-mounted Schedule tool reaches a continuable delegated child, and
+ * the child can arm a task for its own Session.
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -27,6 +27,7 @@ import { DomainFacility } from '../../../storage/storage-domain/src/index.ts'
 import { MemoryMediaPool, MemoryStorageBackend } from '../../../storage/storage-domain/tests/helpers/memory-backend.ts'
 import ScheduleService from '../../../schedule/schedule/src/index.ts'
 import * as ToolSchedule from '../../../schedule/tool-schedule/src/index.ts'
+import { TestSessionQuery } from './test-session-query.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
 
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), 'fixtures')
@@ -49,6 +50,7 @@ async function setupScheduleHost(): Promise<{ ctx: Context; parent: Agent; dispa
   ctx.loader.builtins.include = Include
   await mountAgentLoopTestDependencies(ctx, { workingDirectory: true })
   await ctx.plugin(JsonlSessionPersistence, { root })
+  await ctx.plugin(TestSessionQuery)
   await ctx.plugin(Storage)
   const pool = new MemoryMediaPool()
   const backend = new MemoryStorageBackend(pool)
@@ -60,9 +62,10 @@ async function setupScheduleHost(): Promise<{ ctx: Context; parent: Agent; dispa
     ctx.provide('storageDomain', facility)
     return async () => { await facility.closeAll(); unmount() }
   })
-  // The fake is unreachable while the tool refuses a subagent; a call means
-  // the refusal let a task reach delivery.
-  const dispatched = vi.fn(async () => { throw new Error('a subagent Session must never be dispatched') })
+  // Creation validates the target without activating any Session.
+  const dispatched = vi.fn(async (_sessionId: string): Promise<{ agent: Agent }> => {
+    throw new Error('task creation must not activate a Session')
+  })
   ctx.provide('sessionController', { resolveAgent: dispatched } as never)
   await ctx.plugin(ScheduleService)
   await ctx.plugin(AgentLoop, {})
@@ -77,6 +80,7 @@ async function setupScheduleHost(): Promise<{ ctx: Context; parent: Agent; dispa
       title: 'Check', prompt: 'Check', rrule: 'DTSTART:20260916T010000Z\nRRULE:FREQ=DAILY', target: 'this_session',
     }),
     textResponse('child done'),
+    textResponse('reminder handled'),
   ]))
   const handle = await ctx.agents.create({
     sessionId: brandString<SessionId>('parent'),
@@ -92,8 +96,8 @@ function toolResultTexts(agent: Agent): string[] {
     .map(event => event.data.message.content.map(block => block.type === 'text' ? block.text : '').join(''))
 }
 
-describe('a delegated child under a preset that mounts the Schedule tools', () => {
-  it('sees the four tools and is refused with subagent_session without storing a task', async () => {
+describe('a continuable delegated child under a preset that mounts the Schedule tools', () => {
+  it('sees the four tools and can create a task for its own Session', async () => {
     const { ctx, parent, dispatched } = await setupScheduleHost()
     const run = await ctx.subagents.startActivation({
       provider: 'spawn',
@@ -110,11 +114,32 @@ describe('a delegated child under a preset that mounts the Schedule tools', () =
       'schedule_create', 'schedule_edit', 'schedule_list', 'schedule_view',
     ]))
     await run.result
-    expect(toolResultTexts(child)).toContain(
-      '{"code":"subagent_session","message":"A delegated subagent cannot use scheduled tasks."}',
-    )
-    expect(await ctx.schedule.list({})).toMatchObject({ items: [], total: 0 })
+    expect(toolResultTexts(child).some(text => text.includes('"target":{"kind":"session"'))).toBe(true)
+    expect(await ctx.schedule.list({})).toMatchObject({
+      items: [{
+        title: 'Check',
+        target: { kind: 'session', sessionId: run.childId },
+      }],
+      total: 1,
+    })
     expect(dispatched).not.toHaveBeenCalled()
     await run.dispose()
+
+    const task = (await ctx.schedule.list({})).items[0]
+    if (task === undefined) throw new Error('the child task was not stored')
+    dispatched.mockImplementation(async (sessionId: string) => {
+      if (sessionId !== parent.id) throw new Error(`unexpected activation ${sessionId}`)
+      return { agent: parent }
+    })
+    const delivered = await ctx.schedule.run({ id: task.id })
+    expect(delivered).toMatchObject({
+      id: task.id,
+      target: { kind: 'session', sessionId: child.session.id },
+      lastDelivery: { targetSessionId: child.session.id },
+    })
+    expect(dispatched).toHaveBeenCalledWith(parent.id)
+    await ctx.subagents.waitForTreeWork(parent)
+    expect(parent.session.snapshotEvents().some(event => event.type === 'user/message'
+      && event.data.source.kind === 'subagent-settled')).toBe(false)
   })
 })

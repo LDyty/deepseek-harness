@@ -205,14 +205,18 @@ const CREATE_DESCRIPTION =
   'Create a scheduled task. At each occurrence of rrule, prompt is delivered to the target session '
   + 'as a scheduled message from the user. The result includes the task id and the next occurrence as scheduledAt in UTC '
   + 'and scheduledAtLocal in the zone of rrule. '
-  + 'After downtime, only the latest missed occurrence is delivered. Delivery can repeat after a crash.'
+  + 'After downtime, only the latest missed occurrence is delivered. Delivery can repeat after a crash. '
+  + 'A delegated subagent can create only this_session tasks.'
 
 const LIST_DESCRIPTION =
-  'List scheduled tasks, including tasks created from other sessions. Active tasks come first, ordered by scheduledAt.'
+  'List scheduled tasks. A delegated subagent sees only tasks that target its own Session; other callers see tasks from '
+  + 'every Session. Active tasks come first, ordered by scheduledAt.'
 
 const VIEW_DESCRIPTION = 'View one scheduled task by id.'
 
-const EDIT_DESCRIPTION = 'Update, pause, resume, or delete one scheduled task by id. Deleting does not retract queued messages.'
+const EDIT_DESCRIPTION =
+  'Update, pause, resume, or delete one scheduled task by id. Deleting does not retract queued messages. '
+  + 'A delegated subagent can edit only tasks that target its own Session and cannot change the target.'
 
 const TITLE_HELP = `Task name of at most ${MAX_TITLE_LENGTH} characters in the user's language: action plus object. `
   + 'Omit timing, status, ids, and bracketed suffixes.'
@@ -253,7 +257,8 @@ function targetHelp(newSessionIntervalSeconds: number): string {
     + 'With this_session or new_once, a delivery waits until the previous one finishes, and only the latest occurrence '
     + 'that passed meanwhile is delivered. '
     + 'Use this_session for reminders and for follow-ups to this conversation; use new_once or new for independent work, '
-    + 'such as a recurring report, and whenever the user asks for a new conversation.'
+    + 'such as a recurring report, and whenever the user asks for a new conversation. '
+    + 'A delegated subagent can choose only this_session.'
 }
 
 /** Edit parameters that only an update accepts. */
@@ -295,11 +300,36 @@ function internalError(): InternalScheduleError {
 }
 
 /**
- * Run one Schedule operation for the root Agent that dispatched the call.
+ * Whether a delegated caller may manage scheduled tasks: only a continuable
+ * subagent with a live runtime identity qualifies. A root caller is never
+ * delegated and is always allowed here.
+ * @param agent - Calling Agent.
+ * @param delegated - Whether the caller carries a positive delegation depth.
+ * @returns Whether the Schedule tools accept this caller.
+ */
+async function callerCanUseSchedules(agent: Agent, delegated: boolean): Promise<boolean> {
+  if (!delegated) return true
+  const subagents = agent.ctx.get('subagents')
+  if (subagents === undefined) return false
+  try {
+    const scheduled = await subagents.scheduledSessionOf(agent.session.id)
+    return scheduled.kind === 'subagent' && scheduled.continuable
+  } catch (error: unknown) {
+    // Missing or unreadable continuation state denies access to these tools.
+    void error
+    return false
+  }
+}
+
+/**
+ * Run one Schedule operation for the Agent that dispatched the call.
  *
- * A delegated subagent cannot use scheduled tasks, so every tool refuses it here even when its preset exposes the
- * tool. An input error keeps its code when the tool declares that code; every other operation failure becomes
- * `internal_error`. An invalid runtime delegation depth is a caller defect and throws its `SubagentError`.
+ * A root Agent manages every Host task. A continuable subagent manages only
+ * tasks that target its own Session; a one-shot or otherwise non-continuable
+ * delegated caller is refused. An input error keeps its code when the tool
+ * declares that code; every other operation failure becomes `internal_error`.
+ * An invalid runtime delegation depth is a caller defect and throws its
+ * `SubagentError`.
  * @param exec - Run context of the call.
  * @param codes - Error codes of the tool.
  * @param operation - Service call for the calling Agent.
@@ -312,7 +342,8 @@ async function runForCaller<T, const C extends ScheduleToolError['code']>(
 ): Promise<T | DeclaredError<C> | SubagentSessionError | InternalScheduleError> {
   const agent = exec.agent
   if (agent === undefined) return internalError()
-  if (delegationDepthOf(agent) > 0) {
+  const delegated = delegationDepthOf(agent) > 0
+  if (!await callerCanUseSchedules(agent, delegated)) {
     return { code: 'subagent_session', message: 'A delegated subagent cannot use scheduled tasks.' }
   }
   try {
@@ -323,6 +354,58 @@ async function runForCaller<T, const C extends ScheduleToolError['code']>(
       if (code !== undefined) return { code, message: error.message }
     }
     return internalError()
+  }
+}
+
+/**
+ * Whether one Host task has the calling Session as its fixed delivery target.
+ * @param agent - Calling Agent.
+ * @param task - Host catalog entry.
+ * @returns Whether the task belongs to this Session.
+ */
+function isOwnTask(agent: Agent, task: Pick<ScheduleCatalogEntry, 'target'>): boolean {
+  return task.target.kind === 'session' && task.target.sessionId === agent.session.id
+}
+
+/**
+ * Page a subagent caller's own tasks, preserving the Host list order and limits.
+ * @param ctx - Context owning Schedule.
+ * @param agent - Calling continuable subagent.
+ * @param active - Optional activity filter.
+ * @param limit - Optional page size.
+ * @param offset - Optional number of owned tasks to skip.
+ * @returns The requested page and total owned task count.
+ */
+async function listOwnTasks(
+  ctx: Context,
+  agent: Agent,
+  active: boolean | undefined,
+  limit: number | undefined,
+  offset: number | undefined,
+): Promise<{
+  readonly items: ModelTask[]
+  readonly shown: number
+  readonly total: number
+  readonly limit: number
+  readonly offset: number
+}> {
+  const resolvedLimit = limit ?? DEFAULT_LIST_LIMIT
+  const resolvedOffset = offset ?? 0
+  if (!Number.isSafeInteger(resolvedLimit) || resolvedLimit < 1 || resolvedLimit > MAX_LIST_LIMIT
+    || !Number.isSafeInteger(resolvedOffset) || resolvedOffset < 0) {
+    throw new ScheduleInputError('invalid_rule',
+      `limit must be 1-${MAX_LIST_LIMIT} and offset must be a non-negative integer.`)
+  }
+  const owned = (await ctx.schedule.catalog())
+    .filter(task => isOwnTask(agent, task))
+    .filter(task => active === undefined || (task.status === 'active') === active)
+  const page = owned.slice(resolvedOffset, resolvedOffset + resolvedLimit)
+  return {
+    items: page.map(modelTask),
+    shown: page.length,
+    total: owned.length,
+    limit: resolvedLimit,
+    offset: resolvedOffset,
   }
 }
 
@@ -391,9 +474,15 @@ function registerScheduleTools(ctx: Context): void {
     },
     output: { schema: CREATE_OUTPUT_SCHEMA, render: renderValue },
     execute(args, exec) {
-      return runForCaller(exec, CREATE_ERRORS, agent => ctx.schedule.create({
-        title: args.title, prompt: args.prompt, timing: { kind: 'rrule', rrule: args.rrule }, target: targetFor(agent, args.target),
-      }, agent.session.id, exec.signal).then(modelTask))
+      return runForCaller(exec, CREATE_ERRORS, (agent) => {
+        if (delegationDepthOf(agent) > 0 && args.target !== 'this_session') {
+          throw new ScheduleInputError('invalid_rule',
+            'A delegated subagent can create scheduled tasks only for this_session.')
+        }
+        return ctx.schedule.create({
+          title: args.title, prompt: args.prompt, timing: { kind: 'rrule', rrule: args.rrule }, target: targetFor(agent, args.target),
+        }, agent.session.id, exec.signal).then(modelTask)
+      })
     },
     presentCall: args => present('Create scheduled task', 'other', args.title),
   }))
@@ -415,11 +504,16 @@ function registerScheduleTools(ctx: Context): void {
     isConcurrencySafe: () => true,
     execute({ active, limit, offset }, exec) {
       // The open parameter root admits unknown keys; only the declared page fields select the Host-wide list.
-      return runForCaller(exec, LIST_ERRORS, () => ctx.schedule.list({
-        ...(active === undefined ? {} : { active }),
-        ...(limit === undefined ? {} : { limit }),
-        ...(offset === undefined ? {} : { offset }),
-      }).then(page => ({ ...page, items: page.items.map(modelTask) })))
+      return runForCaller(exec, LIST_ERRORS, (agent) => {
+        if (delegationDepthOf(agent) > 0) {
+          return listOwnTasks(ctx, agent, active, limit, offset)
+        }
+        return ctx.schedule.list({
+          ...(active === undefined ? {} : { active }),
+          ...(limit === undefined ? {} : { limit }),
+          ...(offset === undefined ? {} : { offset }),
+        }).then(page => ({ ...page, items: page.items.map(modelTask) }))
+      })
     },
     presentCall: () => present('List scheduled tasks', 'read'),
   }))
@@ -435,8 +529,17 @@ function registerScheduleTools(ctx: Context): void {
     // Host task reads activate no target Session.
     isConcurrencySafe: () => true,
     execute(args, exec) {
-      return runForCaller(exec, CALLER_ERRORS, () => ctx.schedule.view({ id: brandString<ScheduleId>(args.id) })
-        .then(result => 'kind' in result ? modelTask(result) : result))
+      return runForCaller(exec, CALLER_ERRORS, async (agent) => {
+        const id = brandString<ScheduleId>(args.id)
+        const result = await ctx.schedule.view({ id })
+        if ('kind' in result) {
+          if (delegationDepthOf(agent) > 0 && !isOwnTask(agent, result)) {
+            return { id, code: 'schedule_not_found' as const }
+          }
+          return modelTask(result)
+        }
+        return result
+      })
     },
     presentCall: args => present('View scheduled task', 'read', args.id),
   }))
@@ -470,8 +573,18 @@ function registerScheduleTools(ctx: Context): void {
     },
     output: { schema: EDIT_OUTPUT_SCHEMA, render: renderValue },
     execute(args, exec) {
-      return runForCaller(exec, EDIT_ERRORS, (agent) => {
+      return runForCaller(exec, EDIT_ERRORS, async (agent) => {
         const id = brandString<ScheduleId>(args.id)
+        const delegated = delegationDepthOf(agent) > 0
+        if (delegated && args.target !== undefined) {
+          throw new ScheduleInputError('invalid_rule', 'A delegated subagent cannot change a task target.')
+        }
+        if (delegated) {
+          const current = await ctx.schedule.view({ id })
+          if (!('kind' in current) || !isOwnTask(agent, current)) {
+            return { id, code: 'schedule_not_found' as const }
+          }
+        }
         const expected = args.expectedUpdatedAt === undefined ? {} : { expectedUpdatedAt: args.expectedUpdatedAt }
         let request: ScheduleEditRequest
         if (args.action === 'delete') {
@@ -492,8 +605,8 @@ function registerScheduleTools(ctx: Context): void {
           }
           request = { id, action: 'update', patch, ...expected }
         }
-        return ctx.schedule.edit(request, agent.session.id, exec.signal)
-          .then(result => 'kind' in result ? modelTask(result) : result)
+        const result = await ctx.schedule.edit(request, agent.session.id, exec.signal)
+        return 'kind' in result ? modelTask(result) : result
       })
     },
     presentCall: args => present(args.action === 'delete' ? 'Delete scheduled task' : 'Edit scheduled task', 'other', args.id),

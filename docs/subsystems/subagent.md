@@ -156,6 +156,23 @@ interface SubagentUserStartSpec extends Omit<SubagentActivationSpec, 'parent' | 
 }
 ```
 
+```ts type-equiv
+/**
+ * Whether a Session is an ordinary tree root or a managed subagent, with the
+ * owning root and continuation mode that scheduled delivery needs.
+ */
+type SubagentScheduledSession =
+  | { readonly kind: 'ordinary' }
+  | {
+    /** The Session is a subagent tree member. */
+    readonly kind: 'subagent'
+    /** Durable Session id of the tree root whose live Agent owns restoration. */
+    readonly rootSessionId: SessionId
+    /** Whether the child has durable continuation state and accepts later input. */
+    readonly continuable: boolean
+  }
+```
+
 ## Local children and activations
 
 Spawn alone supports an independent `agentPreset`; omission and fork inherit the parent's active composition. The [child preset rules](../../packages/subagent/subagent/README.md#restoring-child-composition) define explicit selection, event ordering, and historical restoration.
@@ -165,6 +182,8 @@ Local child models use the Agent's `modelSelection` projection. Creation records
 A local child has a durable Session and at most one live activation. The manager reserves identity and capacity, forks the parent's conversation into the child when the provider inherits parent context, and owns input admission, cold resume, and child-first disposal. The activation result settles after resource release and completion notification. Disposal reports cleanup failure separately without replacing a captured result.
 
 `startUserActivation()` is the trusted host entry for user-authored team members. The caller supplies the exact live root and a direct parent Session; a cold parent is restored for maintenance only and released before return, so adding a child does not publish that parent's lifecycle or completion notice. The operation is not exposed as a model tool. Team hosts use `delivery: 'caller'` to keep completion notices out of the root conversation.
+
+`scheduledSessionOf()` classifies a Session without activating it, reading a live identity or the stored descriptor and creator headers to return either an ordinary Session or a subagent with its root and continuation mode. `deliverScheduledPrompt()` admits one queued message through the exact live tree root, restoring a cold continuable child under that root with caller result delivery; the Schedule runtime uses these operations for tasks whose fixed target is a subagent.
 
 ## Agent names
 
@@ -509,6 +528,32 @@ startActivation(spec: SubagentActivationSpec): Promise<SubagentActivation>
 async startUserActivation( spec: SubagentUserStartSpec, ): Promise<SubagentActivation & { readonly messageId: MessageId }>
 
 /**
+ * Identify a Session as ordinary or as a subagent with its durable root and continuation mode.
+ *
+ * This trusted host read activates no Session. A live Session uses its runtime
+ * identity; a stored Session uses its header, descriptor, and creator headers.
+ * @param sessionId - Session whose scheduled-delivery eligibility is inspected.
+ * @param signal - cancellation for persisted header, descriptor, and ancestor reads.
+ * @returns an ordinary Session or a subagent with its root and continuation mode.
+ * @throws when the Session, its descriptor, or a creator header is unavailable or its ancestry is cyclic.
+ */
+async scheduledSessionOf(sessionId: SessionId, signal?: AbortSignal): Promise<SubagentScheduledSession>
+
+/**
+ * Deliver one queued scheduled-task message to a continuable subagent through its live tree root.
+ *
+ * The root is restored by the caller when cold; this operation restores the target
+ * child under that exact root and preserves the child's continuation ownership.
+ * @param root - exact live subagent tree root.
+ * @param childId - durable continuable subagent Session id.
+ * @param content - model-visible prompt blocks.
+ * @param options - durable message source and cancellation before inbox acceptance.
+ * @returns the accepted message id and the child Agent when it remains live after acceptance.
+ * @throws when the root is not the exact live tree root, the child is not continuable, or admission fails.
+ */
+async deliverScheduledPrompt( root: Agent, childId: SessionId, content: ContentBlock[], options: { readonly source: MessageSource; readonly signal: AbortSignal }, ): Promise<{ readonly messageId: MessageId; readonly agent: Agent | undefined }>
+
+/**
  * Resolve the root shared by an Agent and its other agents in its subagent tree.
  * @param caller - exact live Agent whose subagent ancestry selects the tree.
  * @returns the live root; ordinary Session forks lead independent trees.
@@ -699,7 +744,7 @@ registerProvider(provider: SubagentProvider): () => void
 getProvider(name: string): SubagentProvider | undefined
 ```
 
-Types: [Agent](core.md) · [ContentBlock](llm-streaming.md) · [MessageId](llm-streaming.md) · [ModelSelection](core.md) · [SessionId](core.md)
+Types: [Agent](core.md) · [ContentBlock](llm-streaming.md) · [MessageId](llm-streaming.md) · [MessageSource](llm-streaming.md) · [ModelSelection](core.md) · [SessionId](core.md)
 
 Source: [`packages/subagent/subagent/src/index.ts`](../../packages/subagent/subagent/src/index.ts)
 

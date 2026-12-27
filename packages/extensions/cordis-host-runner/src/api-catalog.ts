@@ -400,6 +400,19 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     ],
   },
   {
+    key: 'agentToolPolicy',
+    summary: 'Optional preset-editor policy that hides model tools for individual Agents.',
+    description: 'Optional preset-editor policy that hides model tools for individual Agents.',
+    methods: [
+      {
+        signature: 'denies(agent: Agent, name: string): boolean',
+        description: 'Whether the Agent\'s current preset hides a model tool.',
+        parameters: [{ name: 'agent', description: 'Agent whose preset composition is queried.' }, { name: 'name', description: 'Model tool name.' }],
+        returns: 'True when the provider must not register or offer this tool to the Agent.',
+      },
+    ],
+  },
+  {
     key: 'appCastOverlays',
     summary: 'Hosts independent overlay sources in registration order.',
     description: 'Hosts independent overlay sources in registration order.',
@@ -4344,7 +4357,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       },
       {
         signature: 'async create( request: ScheduleCreateRequest, actorSessionId?: SessionId, signal?: AbortSignal, ): Promise<ScheduleCatalogEntry>',
-        description: 'Create one task and record the acting Agent\'s Session as involved; the Remote form omits that Session.\n\nThe record is built from the clock reading taken before the request joins the serialized queue. A `session` target must exist and must not belong to a delegated child; a `new_once` target reserves its Session identity.',
+        description: 'Create one task and record the acting Agent\'s Session as involved; the Remote form omits that Session.\n\nThe record is built from the clock reading taken before the request joins the serialized queue. A `session` target must exist; a subagent target requires durable continuation state and an unarchived root. A `new_once` target reserves its Session identity.',
         parameters: [{ name: 'request', description: 'Title, prompt, recurrence, and delivery destination.' }, { name: 'actorSessionId', description: 'Session of the acting Agent, or undefined for a human caller.' }, { name: 'signal', description: 'Cancellation checked before the durable write begins, including after FIFO waits.' }],
         returns: 'The stored task. Cancellation does not roll back an in-flight write.',
       },
@@ -5599,6 +5612,20 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [{ name: 'spec', description: 'rooted parent selection, provider, and local child request.' }],
         returns: 'activation with its accepted initial message id and the durable child id.',
         throws: ['when the root is unavailable, the parent is outside this tree, or the provider is not a continuable local backend.'],
+      },
+      {
+        signature: 'async scheduledSessionOf(sessionId: SessionId, signal?: AbortSignal): Promise<SubagentScheduledSession>',
+        description: 'Identify a Session as ordinary or as a subagent with its durable root and continuation mode.\n\nThis trusted host read activates no Session. A live Session uses its runtime identity; a stored Session uses its header, descriptor, and creator headers.',
+        parameters: [{ name: 'sessionId', description: 'Session whose scheduled-delivery eligibility is inspected.' }, { name: 'signal', description: 'cancellation for persisted header, descriptor, and ancestor reads.' }],
+        returns: 'an ordinary Session or a subagent with its root and continuation mode.',
+        throws: ['when the Session, its descriptor, or a creator header is unavailable or its ancestry is cyclic.'],
+      },
+      {
+        signature: 'async deliverScheduledPrompt( root: Agent, childId: SessionId, content: ContentBlock[], options: { readonly source: MessageSource; readonly signal: AbortSignal }, ): Promise<{ readonly messageId: MessageId; readonly agent: Agent | undefined }>',
+        description: 'Deliver one queued scheduled-task message to a continuable subagent through its live tree root.\n\nThe root is restored by the caller when cold; this operation restores the target child under that exact root and preserves the child\'s continuation ownership.',
+        parameters: [{ name: 'root', description: 'exact live subagent tree root.' }, { name: 'childId', description: 'durable continuable subagent Session id.' }, { name: 'content', description: 'model-visible prompt blocks.' }, { name: 'options', description: 'durable message source and cancellation before inbox acceptance.' }],
+        returns: 'the accepted message id and the child Agent when it remains live after acceptance.',
+        throws: ['when the root is not the exact live tree root, the child is not continuable, or admission fails.'],
       },
       {
         signature: 'rootOf(caller: Agent): Agent',
@@ -11266,6 +11293,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface MessageRoleMap {\n    system: SystemMessage;\n    developer: DeveloperMessage;\n    user: UserMessage;\n    assistant: AssistantMessage;\n    tool: ToolResultMessage;\n}',
   },
   {
+    name: 'MessageSource',
+    declaration: 'export type MessageSource = MessageSourceMap[keyof MessageSourceMap];',
+  },
+  {
     name: 'MessageSourceMap',
     declaration: 'export interface MessageSourceMap {\n    user: {\n        kind: \'user\';\n    };\n    model: ModelMessageSource;\n    tool: ToolMessageSource;\n    \'system-prompt\': SystemPromptMessageSource;\n}',
   },
@@ -13815,7 +13846,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SubagentRuntime',
-    declaration: 'export class SubagentRuntime extends TypertRemoteService {\n    static Config;\n    static inject;\n    constructor(ctx: Context, private config: Config);\n    get maxActiveSubagents(): number;\n    setRootName(rootId: SessionId, name: string): void;\n    rootNameOf(agent: Agent): string;\n    resolveMaxDepth(configured?: number | \'provider-managed\'): number | undefined;\n    startActivation(spec: SubagentActivationSpec & {\n        readonly childId: SessionId;\n    }): Promise<SubagentActivation & {\n        readonly messageId: MessageId;\n    }>;\n    startActivation(spec: SubagentActivationSpec): Promise<SubagentActivation>;\n    async startUserActivation(spec: SubagentUserStartSpec): Promise<SubagentActivation & {\n        readonly messageId: MessageId;\n    }>;\n    rootOf(caller: Agent): Agent;\n    capacityOf(caller: Agent): SubagentCapacity;\n    namesOf(agent: Agent): SubagentMemberNames;\n    async resolveName(caller: Agent, name: string, signal: AbortSignal): Promise<SessionId>;\n    async waitForTreeWork(root: Agent): Promise<boolean>;\n    async sendMessage(sender: Agent, targetId: SessionId, content: ContentBlock[], options: SubagentSendMessageOptions): Promise<MessageId>;\n    interrupt(targetSessionId: SessionId, authority: SubagentInterruptAuthority): void;\n    async selectModel(childId: SessionId, selection: Readonly<ModelSelection>, authority: SubagentInterruptAuthority, signal: AbortSignal): Promise<ModelSelection>;\n    async drainDescendants(parents: readonly Agent[]): Promise< /* …truncated — full shape in source */',
+    declaration: 'export class SubagentRuntime extends TypertRemoteService {\n    static Config;\n    static inject;\n    constructor(ctx: Context, private config: Config);\n    get maxActiveSubagents(): number;\n    setRootName(rootId: SessionId, name: string): void;\n    rootNameOf(agent: Agent): string;\n    resolveMaxDepth(configured?: number | \'provider-managed\'): number | undefined;\n    startActivation(spec: SubagentActivationSpec & {\n        readonly childId: SessionId;\n    }): Promise<SubagentActivation & {\n        readonly messageId: MessageId;\n    }>;\n    startActivation(spec: SubagentActivationSpec): Promise<SubagentActivation>;\n    async startUserActivation(spec: SubagentUserStartSpec): Promise<SubagentActivation & {\n        readonly messageId: MessageId;\n    }>;\n    async scheduledSessionOf(sessionId: SessionId, signal?: AbortSignal): Promise<SubagentScheduledSession>;\n    async deliverScheduledPrompt(root: Agent, childId: SessionId, content: ContentBlock[], options: {\n        readonly source: MessageSource;\n        readonly signal: AbortSignal;\n    }): Promise<{\n        readonly messageId: MessageId;\n        readonly agent: Agent | undefined;\n    }>;\n    rootOf(caller: Agent): Agent;\n    capacityOf(caller: Agent): SubagentCapacity;\n    namesOf(agent: Agent): SubagentMemberNames;\n    async resolveName(caller: Agent, name: string, signal: AbortSignal): Promise<SessionId>;\n    async waitForTreeWork(root: Agent): Promise<boolean>;\n    async sendMessage(sender: Agent, targetId: SessionId, co /* …truncated — full shape in source */',
+  },
+  {
+    name: 'SubagentScheduledSession',
+    declaration: 'export type SubagentScheduledSession = {\n    readonly kind: \'ordinary\';\n} | {\n    readonly kind: \'subagent\';\n    readonly rootSessionId: SessionId;\n    readonly continuable: boolean;\n};',
   },
   {
     name: 'SubagentSelectModelReceipt',

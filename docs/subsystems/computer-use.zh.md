@@ -57,6 +57,26 @@ Host 插件通过 [`cua/*` 事件](#cua-events)观察 CUA 的操作。`cua/opera
 
 Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnpm run verify-cordis-catalog` in doc-sync; regenerate with `pnpm run gen-cordis-catalog`) — the language sides differ only in locale-specific paired document paths. Signature blocks use a `ts cordis-catalog` fence and keep the original source JSDoc; dispatch modes are defined in the [primer](../cordis-primer.zh.md#dispatch-modes), and the framework-inherited `ctx` API lives in [cordis-api/inherited.md](../cordis-api/inherited.md).
 
+<a id="ctxagenttoolpolicy--agenttoolpolicy"></a>
+
+### `ctx.agentToolPolicy` — `AgentToolPolicy`
+
+Optional preset-editor policy that hides model tools for individual Agents.
+
+```ts cordis-catalog
+/**
+ * Whether the Agent's current preset hides a model tool.
+ * @param agent - Agent whose preset composition is queried.
+ * @param name - Model tool name.
+ * @returns True when the provider must not register or offer this tool to the Agent.
+ */
+denies(agent: Agent, name: string): boolean
+```
+
+Types: [Agent](core.zh.md)
+
+Source: [`packages/computer-use/cua/src/index.ts`](../../packages/computer-use/cua/src/index.ts)
+
 <a id="ctxappcastoverlays--appcastoverlays"></a>
 
 ### `ctx.appCastOverlays` — `AppCastOverlays`

@@ -70,10 +70,14 @@ async function setupWithPreset() {
   return { ...test, composedPreset }
 }
 
-async function execute(test: Setup, name: string, args: unknown, agent: Agent = test.agent) {
-  return await executeToolFixture(test.ctx, {
+async function executeFor(ctx: Context, name: string, args: unknown, agent: Agent) {
+  return await executeToolFixture(ctx, {
     callId: brandString<ToolCallId>('schedule-call'), signal: new AbortController().signal, name, arguments: args, agent,
   })
+}
+
+async function execute(test: Setup, name: string, args: unknown, agent: Agent = test.agent) {
+  return await executeFor(test.ctx, name, args, agent)
 }
 
 /** Execute one successful dispatch and return its value after checking the model content. */
@@ -126,6 +130,22 @@ async function createOther(test: Setup) {
     title: 'Other session', prompt: 'Check from elsewhere', timing: { kind: 'rrule', rrule: 'DTSTART:20260916T003000Z\nRRULE:FREQ=DAILY' },
     target: { kind: 'session', sessionId: brandString<SessionId>('other-session') },
   }, brandString<SessionId>('other-session')))
+}
+
+/** Set up a continuable subagent whose Schedule tools are mounted in its Session scope. */
+async function setupDelegated(continuable = true) {
+  const test = await harness({
+    onContext: ctx => ctx.provide('subagents', {
+      scheduledSessionOf: async (sessionId: SessionId) => sessionId === 'delegated-child'
+        ? { kind: 'subagent', rootSessionId: 'root', continuable }
+        : { kind: 'ordinary' },
+    } as never),
+  })
+  tests.push(test)
+  const child = await agentFor(test.ctx, 'delegated-child', { delegationDepth: 1 })
+  await registerTestAgent(test.ctx, child)
+  await mountToolSchedule(test.ctx, child)
+  return { ...test, child }
 }
 
 describe('Schedule model tools', () => {
@@ -245,6 +265,48 @@ describe('Schedule model tools', () => {
       expect(result.value).toEqual({ code: 'subagent_session', message: 'A delegated subagent cannot use scheduled tasks.' })
     }
     expect((await test.service.list({})).total).toBe(0)
+  })
+
+  it('refuses every call from a non-continuable delegated child whose scope mounts the tools', async () => {
+    const test = await setupDelegated(false)
+    for (const [name, args] of CALLS) {
+      const result = await executeFor(test.ctx, name, args, test.child)
+      expect(result.isError).toBe(false)
+      expect(result.value).toEqual({ code: 'subagent_session', message: 'A delegated subagent cannot use scheduled tasks.' })
+    }
+    expect((await test.service.list({})).total).toBe(0)
+  })
+
+  it('lets a continuable subagent create and manage only tasks targeting its own Session', async () => {
+    const test = await setupDelegated()
+    const created = await executeFor(test.ctx, 'schedule_create', TASK, test.child)
+    expect(created.isError).toBe(false)
+    const task = created.value as { id: string }
+    expect(task).toMatchObject({ target: { kind: 'session', sessionId: 'delegated-child' } })
+    const other = reported(await test.service.create({
+      title: 'Other', prompt: 'Other', timing: { kind: 'rrule', rrule: 'DTSTART:20260916T003000Z\nRRULE:FREQ=DAILY' },
+      target: { kind: 'session', sessionId: brandString<SessionId>('other-session') },
+    }, brandString<SessionId>('other-session')))
+    const creation = { ...TASK, rrule: DAILY }
+    expect((await executeFor(test.ctx, 'schedule_create', { ...creation, target: 'new_once' }, test.child)).value).toEqual({
+      code: 'invalid_rule', message: 'A delegated subagent can create scheduled tasks only for this_session.',
+    })
+    expect((await executeFor(test.ctx, 'schedule_list', {}, test.child)).value).toMatchObject({ items: [task], total: 1 })
+    expect((await executeFor(test.ctx, 'schedule_view', { id: other.id }, test.child)).value)
+      .toEqual({ id: other.id, code: 'schedule_not_found' })
+    expect((await executeFor(test.ctx, 'schedule_edit', { id: other.id, action: 'update', title: 'Renamed' }, test.child)).value)
+      .toEqual({ id: other.id, code: 'schedule_not_found' })
+    expect((await executeFor(test.ctx, 'schedule_edit', { id: task.id, action: 'update', title: 'Renamed' }, test.child)).value)
+      .toMatchObject({ id: task.id, title: 'Renamed' })
+    expect((await executeFor(test.ctx, 'schedule_edit', {
+      id: task.id, action: 'update', target: 'this_session',
+    }, test.child)).value).toEqual({
+      code: 'invalid_rule', message: 'A delegated subagent cannot change a task target.',
+    })
+    expect((await executeFor(test.ctx, 'schedule_list', { limit: 0 }, test.child)).value).toEqual({
+      code: 'invalid_rule', message: `limit must be 1-${MAX_LIST_LIMIT} and offset must be a non-negative integer.`,
+    })
+    expect((await test.service.list({})).total).toBe(2)
   })
 
   it('fails with the coded depth error when the caller carries an invalid runtime delegation depth', async () => {

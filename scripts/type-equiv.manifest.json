@@ -2486,6 +2486,11 @@
     },
     {
       "doc": "docs/subsystems/subagent.md",
+      "symbol": "SubagentScheduledSession",
+      "source": "packages/subagent/subagent/src/types.ts"
+    },
+    {
+      "doc": "docs/subsystems/subagent.md",
       "symbol": "SubagentActivation",
       "source": "packages/subagent/subagent/src/types.ts"
     },

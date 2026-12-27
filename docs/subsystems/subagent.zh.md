@@ -156,6 +156,23 @@ interface SubagentUserStartSpec extends Omit<SubagentActivationSpec, 'parent' | 
 }
 ```
 
+```ts type-equiv
+/**
+ * Whether a Session is an ordinary tree root or a managed subagent, with the
+ * owning root and continuation mode that scheduled delivery needs.
+ */
+type SubagentScheduledSession =
+  | { readonly kind: 'ordinary' }
+  | {
+    /** The Session is a subagent tree member. */
+    readonly kind: 'subagent'
+    /** Durable Session id of the tree root whose live Agent owns restoration. */
+    readonly rootSessionId: SessionId
+    /** Whether the child has durable continuation state and accepts later input. */
+    readonly continuable: boolean
+  }
+```
+
 ## 本地子代理与 activation
 
 只有 spawn 支持独立的 `agentPreset`；省略选择与 fork 都继承父方的活跃组装。[子级 preset 规则](../../packages/subagent/subagent/README.zh.md#restoring-child-composition)定义显式选择、事件顺序和历史恢复行为。
@@ -165,6 +182,8 @@ interface SubagentUserStartSpec extends Omit<SubagentActivationSpec, 'parent' | 
 本地子代理拥有持久 Session，最多有一个在线 activation。Manager 预留身份和容量，在提供方继承父级上下文时把父级对话 fork 给子代理，并管理输入准入、冷恢复以及先子后父的释放顺序。activation 结果在资源释放和完成通知之后结算。释放操作单独报告清理失败，不会覆盖已捕获的结果。
 
 `startUserActivation()` 是用户自建团队成员的受信任宿主入口。调用方提供确切的存活根和直接父 Session；冷父级只做维护恢复，并在返回前释放，所以添加子级不会发布该父级的生命周期或完成通知。该操作不注册为模型工具。团队宿主使用 `delivery: 'caller'`，让完成通知不进入根会话。
+
+`scheduledSessionOf()` 在不激活 Session 的情况下判断其身份：读取在线 identity，或读取已存 descriptor 与创建者 header，返回普通 Session，或返回带根与可续聊状态的 subagent。`deliverScheduledPrompt()` 通过确切的存活树根准入一条排队消息，并在该根下以调用方结果交付恢复冷的可续聊子成员；Schedule runtime 用这些操作处理以 subagent 为固定目标的任务。
 
 ## Agent 名称
 
@@ -511,6 +530,32 @@ startActivation(spec: SubagentActivationSpec): Promise<SubagentActivation>
 async startUserActivation( spec: SubagentUserStartSpec, ): Promise<SubagentActivation & { readonly messageId: MessageId }>
 
 /**
+ * Identify a Session as ordinary or as a subagent with its durable root and continuation mode.
+ *
+ * This trusted host read activates no Session. A live Session uses its runtime
+ * identity; a stored Session uses its header, descriptor, and creator headers.
+ * @param sessionId - Session whose scheduled-delivery eligibility is inspected.
+ * @param signal - cancellation for persisted header, descriptor, and ancestor reads.
+ * @returns an ordinary Session or a subagent with its root and continuation mode.
+ * @throws when the Session, its descriptor, or a creator header is unavailable or its ancestry is cyclic.
+ */
+async scheduledSessionOf(sessionId: SessionId, signal?: AbortSignal): Promise<SubagentScheduledSession>
+
+/**
+ * Deliver one queued scheduled-task message to a continuable subagent through its live tree root.
+ *
+ * The root is restored by the caller when cold; this operation restores the target
+ * child under that exact root and preserves the child's continuation ownership.
+ * @param root - exact live subagent tree root.
+ * @param childId - durable continuable subagent Session id.
+ * @param content - model-visible prompt blocks.
+ * @param options - durable message source and cancellation before inbox acceptance.
+ * @returns the accepted message id and the child Agent when it remains live after acceptance.
+ * @throws when the root is not the exact live tree root, the child is not continuable, or admission fails.
+ */
+async deliverScheduledPrompt( root: Agent, childId: SessionId, content: ContentBlock[], options: { readonly source: MessageSource; readonly signal: AbortSignal }, ): Promise<{ readonly messageId: MessageId; readonly agent: Agent | undefined }>
+
+/**
  * Resolve the root shared by an Agent and its other agents in its subagent tree.
  * @param caller - exact live Agent whose subagent ancestry selects the tree.
  * @returns the live root; ordinary Session forks lead independent trees.
@@ -701,7 +746,7 @@ registerProvider(provider: SubagentProvider): () => void
 getProvider(name: string): SubagentProvider | undefined
 ```
 
-Types: [Agent](core.zh.md) · [ContentBlock](llm-streaming.zh.md) · [MessageId](llm-streaming.zh.md) · [ModelSelection](core.zh.md) · [SessionId](core.zh.md)
+Types: [Agent](core.zh.md) · [ContentBlock](llm-streaming.zh.md) · [MessageId](llm-streaming.zh.md) · [MessageSource](llm-streaming.zh.md) · [ModelSelection](core.zh.md) · [SessionId](core.zh.md)
 
 Source: [`packages/subagent/subagent/src/index.ts`](../../packages/subagent/subagent/src/index.ts)
 

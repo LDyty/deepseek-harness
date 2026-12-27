@@ -66,6 +66,21 @@ export interface SubagentUserStartSpec extends Omit<SubagentActivationSpec, 'par
   readonly parentSessionId: SessionId
 }
 
+/**
+ * Whether a Session is an ordinary tree root or a managed subagent, with the
+ * owning root and continuation mode that scheduled delivery needs.
+ */
+export type SubagentScheduledSession =
+  | { readonly kind: 'ordinary' }
+  | {
+    /** The Session is a subagent tree member. */
+    readonly kind: 'subagent'
+    /** Durable Session id of the tree root whose live Agent owns restoration. */
+    readonly rootSessionId: SessionId
+    /** Whether the child has durable continuation state and accepts later input. */
+    readonly continuable: boolean
+  }
+
 /** A managed execution; disposal addresses this exact activation, never a later resume. */
 export interface SubagentActivation {
   /** Stable identity of the child. */
