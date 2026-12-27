@@ -64,6 +64,8 @@ kind: "package-reference"
 
 `startUserActivation({ root, parentSessionId, provider, label, name?, prompt, agentPreset?, signal, delivery })` 是面向用户自建团队成员的受信任宿主入口，不是模型工具。它要求确切的存活普通树根，在该树内解析直接父级；冷父级只恢复为维护状态，因此不发布父级生命周期或完成通知，并在返回前释放。子级创建沿用同一套本地 activation 规则；团队界面使用 `delivery: 'caller'`，让根会话不收到自动完成通知。
 
+`setTeamResultDelivery(rootId)` 将普通树根注册为用户团队树。在调用返回的释放函数之前，该树根下冷恢复的后代保持 caller 结果交付：由消息或用户提示词恢复的成员完成时不会向父成员发送完成通知。团队宿主应为其管理的每个树根注册；未注册时，冷恢复成员沿用历史上的 parent 默认值。
+
 `rootOf(agent)` 通过托管本地 Agent 已有的 Activation 解析树根，并校验子级和树根的确切存活实例。中间创建者退出不改变该树根；同 id 替代实例不能继承成员身份。普通存活 Agent 返回自身，非托管的委派 Agent 会被拒绝。查询不会激活 Session。
 
 <a id="agent-names"></a>

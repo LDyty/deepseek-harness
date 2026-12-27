@@ -181,7 +181,7 @@ type SubagentScheduledSession =
 
 本地子代理拥有持久 Session，最多有一个在线 activation。Manager 预留身份和容量，在提供方继承父级上下文时把父级对话 fork 给子代理，并管理输入准入、冷恢复以及先子后父的释放顺序。activation 结果在资源释放和完成通知之后结算。释放操作单独报告清理失败，不会覆盖已捕获的结果。
 
-`startUserActivation()` 是用户自建团队成员的受信任宿主入口。调用方提供确切的存活根和直接父 Session；冷父级只做维护恢复，并在返回前释放，所以添加子级不会发布该父级的生命周期或完成通知。该操作不注册为模型工具。团队宿主使用 `delivery: 'caller'`，让完成通知不进入根会话。
+`startUserActivation()` 是用户自建团队成员的受信任宿主入口。调用方提供确切的存活根和直接父 Session；冷父级只做维护恢复，并在返回前释放，所以添加子级不会发布该父级的生命周期或完成通知。该操作不注册为模型工具。团队宿主使用 `delivery: 'caller'`，让完成通知不进入根会话。`setTeamResultDelivery(rootId)` 记录用户团队树的根；注册生效期间，该树根下冷恢复的后代默认使用 caller 结果交付而非 parent，因此由消息唤醒的成员不会向其直接父级发送完成通知。调用返回的释放函数会结束该注册。
 
 `scheduledSessionOf()` 在不激活 Session 的情况下判断其身份：读取在线 identity，或读取已存 descriptor 与创建者 header，返回普通 Session，或返回带根与可续聊状态的 subagent。`deliverScheduledPrompt()` 通过确切的存活树根准入一条排队消息，并在该根下以调用方结果交付恢复冷的可续聊子成员；Schedule runtime 用这些操作处理以 subagent 为固定目标的任务。
 
@@ -492,6 +492,17 @@ setRootName(rootId: SessionId, name: string): void
  * @returns the configured root name, or the compatibility name `lead`.
  */
 rootNameOf(agent: Agent): string
+
+/**
+ * Keep cold-resumed members of one user-team tree on caller result delivery.
+ * While registered, a member restored by a message or user prompt does not send
+ * the parent a completion notice; fresh creations keep their requested delivery.
+ * Team hosts register each root they manage and release the returned disposer
+ * when they stop managing it.
+ * @param rootId - durable Session id of the tree root.
+ * @returns idempotent disposer for this registration.
+ */
+setTeamResultDelivery(rootId: SessionId): () => void
 
 /**
  * Resolve a delegation tool's depth policy against the current user setting.

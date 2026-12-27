@@ -71,6 +71,8 @@ interface SubagentHost {
   catalogOf(session: Session): readonly SubagentCatalogEntry[]
   /** Resolve the model-facing name configured for one tree root. */
   rootNameOf(rootId: SessionId): string
+  /** Whether a user-team tree retains caller result delivery across cold resumes. */
+  teamResultDeliveryOf(rootId: SessionId): boolean
   /** Publish lifecycle events through the owning service's scoped dispatcher. */
   readonly emitLifecycle: LifecycleEmitter
 }
@@ -1672,6 +1674,8 @@ export class SubagentManager {
         )
       }
       const agentOptions = restorationOptions(descriptor, source.projections?.values.modelSelection?.next, options.maintenanceSelection)
+      const resultDelivery = options.resultDelivery
+        ?? (this.host.teamResultDeliveryOf(root.id) ? 'caller' : undefined)
       let activation: Activation
       try {
         const projectedPreset = source.projections?.values.agentPreset
@@ -1695,7 +1699,7 @@ export class SubagentManager {
           },
           signal,
           maintenance,
-          ...(options.resultDelivery === undefined ? {} : { delivery: options.resultDelivery }),
+          ...(resultDelivery === undefined ? {} : { delivery: resultDelivery }),
         })
       } catch (error: unknown) {
         signal.throwIfAborted()

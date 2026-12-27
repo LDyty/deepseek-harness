@@ -64,6 +64,8 @@ At capacity, creation or cold resume rejects with `ACTIVATION_LIMIT_REACHED` (br
 
 `startUserActivation({ root, parentSessionId, provider, label, name?, prompt, agentPreset?, signal, delivery })` is the trusted host operation for user-authored team members, not a model-facing tool. It requires the exact live ordinary tree root, resolves the direct parent inside that tree, and restores a cold parent for maintenance only, so the parent's lifecycle and completion notices are not published and it is released before return. Child creation follows the same local activation rules; team UIs select `delivery: 'caller'` so the root receives no automatic completion notice.
 
+`setTeamResultDelivery(rootId)` registers an ordinary tree root as a user-team tree. Until the returned disposer runs, cold-resumed descendants of that root keep caller result delivery: a member restored by a message or a user prompt finishes without sending a parent completion notice. Team hosts register each root they manage; without a registration, a cold-resumed member uses the historical parent default.
+
 `rootOf(agent)` resolves a managed local Agent through its existing Activation and checks the exact live child and root instances. Intermediate creators can leave without changing that root; same-id replacements cannot inherit membership. Ordinary live Agents resolve to themselves, while unmanaged delegated Agents are rejected. The query does not activate Sessions.
 
 <a id="agent-names"></a>

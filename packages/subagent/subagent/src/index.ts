@@ -182,6 +182,8 @@ export class SubagentRuntime extends TypertRemoteService {
   private manager: SubagentManager | undefined
   /** Trusted per-root model-facing names; absent entries use the compatibility name. */
   private readonly rootNames = new Map<SessionId, string>()
+  /** Registrations that keep cold-resumed members of a user-team tree on caller delivery. */
+  private readonly teamResultDeliveryRegistrations = new Map<SessionId, Set<symbol>>()
   /**
    * The contained lifecycle-edge publisher. Built here because scoped dispatch
    * keys its carrier by this exact service instance, whose own context filter
@@ -205,6 +207,7 @@ export class SubagentRuntime extends TypertRemoteService {
         identityOf: session => identityProjection.stateOf(session).identity,
         catalogOf: session => subagentCatalogProjectionDefinition.wire.view(catalogProjection.stateOf(session)),
         rootNameOf: rootId => this.rootNames.get(rootId) ?? ROOT_AGENT_NAME,
+        teamResultDeliveryOf: rootId => (this.teamResultDeliveryRegistrations.get(rootId)?.size ?? 0) > 0,
         emitLifecycle: this.emitLifecycle,
       }, () => this.maxActiveSubagents)
       this.manager = manager
@@ -249,6 +252,30 @@ export class SubagentRuntime extends TypertRemoteService {
   rootNameOf(agent: Agent): string {
     const root = this.rootOf(agent)
     return this.rootNames.get(root.id) ?? ROOT_AGENT_NAME
+  }
+
+  /**
+   * Keep cold-resumed members of one user-team tree on caller result delivery.
+   * While registered, a member restored by a message or user prompt does not send
+   * the parent a completion notice; fresh creations keep their requested delivery.
+   * Team hosts register each root they manage and release the returned disposer
+   * when they stop managing it.
+   * @param rootId - durable Session id of the tree root.
+   * @returns idempotent disposer for this registration.
+   */
+  setTeamResultDelivery(rootId: SessionId): () => void {
+    const registration = Symbol('team-result-delivery')
+    const current = this.teamResultDeliveryRegistrations.get(rootId)
+    if (current === undefined) this.teamResultDeliveryRegistrations.set(rootId, new Set([registration]))
+    else current.add(registration)
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      const registrations = this.teamResultDeliveryRegistrations.get(rootId)
+      registrations?.delete(registration)
+      if (registrations?.size === 0) this.teamResultDeliveryRegistrations.delete(rootId)
+    }
   }
 
   /**

@@ -4005,6 +4005,39 @@ describe('continuable settlement delivery', () => {
     )
   })
 
+  it('keeps caller delivery when a user-team member cold-resumes through an agent message', async () => {
+    const { ctx, parent, adapter } = await setup([textResponse('first'), textResponse('after resume')])
+    const release = ctx.subagents.setTeamResultDelivery(parent.id)
+    try {
+      const started = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'caller' })
+      await waitNoActivation(ctx, started.childId)
+      await ctx.subagents.sendMessage(parent, started.childId, message('continue'), { signal: testSignal })
+      await waitNoActivation(ctx, started.childId)
+      expect(adapter.requests).toHaveLength(2)
+      expect(settlementNotices(parent)).toEqual([])
+    } finally {
+      release()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('returns a user-team member to parent delivery after all registrations are released', async () => {
+    const { ctx, parent } = await setup([
+      textResponse('first'), textResponse('after resume'), textResponse('parent ack'),
+    ])
+    const release = ctx.subagents.setTeamResultDelivery(parent.id)
+    try {
+      const started = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'caller' })
+      await waitNoActivation(ctx, started.childId)
+      release()
+      await ctx.subagents.sendMessage(parent, started.childId, message('continue'), { signal: testSignal })
+      await waitNoActivation(ctx, started.childId)
+      await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) })
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('reports the closing message again when the child received input after its message', async () => {
     const release = Promise.withResolvers<undefined>()
     const adapter = new GatedAdapter([

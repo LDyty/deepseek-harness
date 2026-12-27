@@ -181,7 +181,7 @@ Local child models use the Agent's `modelSelection` projection. Creation records
 
 A local child has a durable Session and at most one live activation. The manager reserves identity and capacity, forks the parent's conversation into the child when the provider inherits parent context, and owns input admission, cold resume, and child-first disposal. The activation result settles after resource release and completion notification. Disposal reports cleanup failure separately without replacing a captured result.
 
-`startUserActivation()` is the trusted host entry for user-authored team members. The caller supplies the exact live root and a direct parent Session; a cold parent is restored for maintenance only and released before return, so adding a child does not publish that parent's lifecycle or completion notice. The operation is not exposed as a model tool. Team hosts use `delivery: 'caller'` to keep completion notices out of the root conversation.
+`startUserActivation()` is the trusted host entry for user-authored team members. The caller supplies the exact live root and a direct parent Session; a cold parent is restored for maintenance only and released before return, so adding a child does not publish that parent's lifecycle or completion notice. The operation is not exposed as a model tool. Team hosts use `delivery: 'caller'` to keep completion notices out of the root conversation. `setTeamResultDelivery(rootId)` records a user-team tree root; while that registration is active, cold-resumed descendants default to caller result delivery instead of parent, so a member woken by a message does not send its direct parent a completion notice. The returned disposer ends the registration.
 
 `scheduledSessionOf()` classifies a Session without activating it, reading a live identity or the stored descriptor and creator headers to return either an ordinary Session or a subagent with its root and continuation mode. `deliverScheduledPrompt()` admits one queued message through the exact live tree root, restoring a cold continuable child under that root with caller result delivery; the Schedule runtime uses these operations for tasks whose fixed target is a subagent.
 
@@ -490,6 +490,17 @@ setRootName(rootId: SessionId, name: string): void
  * @returns the configured root name, or the compatibility name `lead`.
  */
 rootNameOf(agent: Agent): string
+
+/**
+ * Keep cold-resumed members of one user-team tree on caller result delivery.
+ * While registered, a member restored by a message or user prompt does not send
+ * the parent a completion notice; fresh creations keep their requested delivery.
+ * Team hosts register each root they manage and release the returned disposer
+ * when they stop managing it.
+ * @param rootId - durable Session id of the tree root.
+ * @returns idempotent disposer for this registration.
+ */
+setTeamResultDelivery(rootId: SessionId): () => void
 
 /**
  * Resolve a delegation tool's depth policy against the current user setting.
