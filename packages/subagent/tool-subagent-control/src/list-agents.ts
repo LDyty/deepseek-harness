@@ -82,7 +82,7 @@ export function registerListAgents(ctx: Context): ToolDefinition {
       render: (_args, value) => [{
         type: 'text',
         text: [
-          `Subagent capacity: running=${value.running}, limit=${value.limit}`,
+          `Subagent capacity: running=${value.running}, limit=${value.limit === Number.MAX_SAFE_INTEGER ? 'unlimited' : value.limit}`,
           ...value.agents.map(entry =>
             `${entry.name} [${entry.status}]${entry.description === undefined ? '' : ` — ${entry.description}`}`),
         ].join('\n'),

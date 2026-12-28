@@ -16,7 +16,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 export interface SubagentCapacity {
   /** Occupied slots, including starting, resident, and stopping children; excludes the root. */
   readonly running: number
-  /** Configured maximum; running may exceed it after the limit is lowered. */
+  /** Effective maximum; a registered user-team tree reports `Number.MAX_SAFE_INTEGER`. Running may exceed the limit after it is lowered. */
   readonly limit: number
 }
 

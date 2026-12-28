@@ -534,6 +534,24 @@ describe('continuable activation capacity', () => {
       await ctx.fiber.dispose()
     }
   })
+
+  it('exempts registered user-team trees from maxActiveSubagents', async () => {
+    const release = Promise.withResolvers<undefined>()
+    const adapter = new GatedAdapter(Array.from({ length: 2 }, () => ({ chunks: textResponse('done'), gate: release.promise })))
+    const { ctx, parent } = await setupWith(adapter, { maxActiveSubagents: 1 })
+    const releaseTeam = ctx.subagents.setTeamResultDelivery(parent.id)
+    try {
+      const first = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'caller' })
+      const second = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'caller' })
+      expect(ctx.subagents.capacityOf(parent)).toEqual({ running: 2, limit: Number.MAX_SAFE_INTEGER })
+      release.resolve(undefined)
+      await Promise.all([first, second].map(child => waitNoActivation(ctx, child.childId)))
+    } finally {
+      release.resolve(undefined)
+      releaseTeam()
+      await ctx.fiber.dispose()
+    }
+  })
 })
 
 describe('SubagentRuntime.startActivation', () => {
@@ -3620,6 +3638,37 @@ describe('continuable review regressions', () => {
     })
     await lock.held
     await maintenance
+    await waitNoActivation(ctx, started.childId)
+  })
+
+  it('keeps an idle child resident while an owned background job remains active', async () => {
+    const release = Promise.withResolvers<undefined>()
+    const adapter = new GatedAdapter([{ chunks: textResponse('working'), gate: release.promise }])
+    const { ctx, parent } = await setupWith(adapter)
+    const owned: { owner: SessionId | undefined; status: string } = { owner: undefined, status: 'running' }
+    const listeners = new Set<(event: { type: string }) => void>()
+    ctx.provide('jobs', {
+      list(caller?: SessionId) {
+        return caller === undefined || caller === owned.owner ? [owned] : []
+      },
+      events: {
+        subscribe(_filter: unknown, listener: (event: { type: string }) => void) {
+          listeners.add(listener)
+          return () => { listeners.delete(listener) }
+        },
+      },
+    } as never)
+    const started = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'caller' })
+    await vi.waitFor(() => { expect(adapter.requests).toHaveLength(1) })
+    const child = ctx.agents.get(started.childId)!
+    owned.owner = started.childId
+    release.resolve(undefined)
+    await child.whenIdle()
+    await passSettlementCheck(ctx, started.childId)
+    expect(ctx.agents.get(started.childId)).toBe(child)
+    expect(listeners.size).toBeGreaterThan(0)
+    owned.status = 'completed'
+    for (const listener of [...listeners]) listener({ type: 'settled' })
     await waitNoActivation(ctx, started.childId)
   })
 

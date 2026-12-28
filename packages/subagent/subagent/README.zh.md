@@ -50,11 +50,11 @@ kind: "package-reference"
 
 ### Activation 容量
 
-在 Host 插件上设置 `maxActiveSubagents`，限制每棵 subagent 树中在线和正在创建的子级数量。默认值为 `8`，接受正安全整数。顶层父级建立由本地和外部后代共享的池，根父级不占名额。新建和冷恢复在让出执行前预留名额，资源释放完成后才归还。为选模型进行的维护恢复不预留名额。有待处理收件箱内容以及正在停止的 activation 仍计入容量；向驻留子级发送消息复用其名额。委派深度是独立策略。
+在 Host 插件上设置 `maxActiveSubagents`，限制每棵 subagent 树中在线和正在创建的子级数量。默认值为 `8`，接受正安全整数。顶层父级建立由本地和外部后代共享的池，根父级不占名额。新建和冷恢复在让出执行前预留名额，资源释放完成后才归还。为选模型进行的维护恢复不预留名额。有待处理收件箱内容以及正在停止的 activation 仍计入容量；向驻留子级发送消息复用其名额。委派深度是独立策略。通过 `setTeamResultDelivery` 注册的用户团队树不受该上限限制（见下文）。
 
 调用方通过 `ctx.subagents.maxActiveSubagents` 读取当前上限；每次新建或冷恢复 Activation 前，准入也读取同一个值。调高后已有树可接纳更多子代理；调低后驻留子代理继续运行，使用量降至上限以下前拒绝新接纳。
 
-`ctx.subagents.capacityOf(caller)` 返回在线调用方所在树的 `{ running, limit }`。`running` 统计已占用名额，包含启动中、空闲驻留、停止中和外部子级；不包含根，且调低上限后可以超过 `limit`。读取容量不会预留名额。
+`ctx.subagents.capacityOf(caller)` 返回在线调用方所在树的 `{ running, limit }`。`running` 统计已占用名额，包含启动中、空闲驻留、停止中和外部子级；不包含根，且调低上限后可以超过 `limit`。通过 `setTeamResultDelivery` 注册的用户团队树报告 `limit` 为 `Number.MAX_SAFE_INTEGER`。读取容量不会预留名额。
 
 容量耗尽时，新建或冷恢复以 `ACTIVATION_LIMIT_REACHED` 拒绝（浏览器消息返回 `subagent/delivery-unavailable`）：等待子代理完成，或继续使用现有代理。接纳不会排队，避免等待后代的父代理又等待自己占用的名额。名额仅存在于当前进程，不限制累计 Session 历史或 token 用量。
 
@@ -64,7 +64,7 @@ kind: "package-reference"
 
 `startUserActivation({ root, parentSessionId, provider, label, name?, prompt, agentPreset?, signal, delivery })` 是面向用户自建团队成员的受信任宿主入口，不是模型工具。它要求确切的存活普通树根，在该树内解析直接父级；冷父级只恢复为维护状态，因此不发布父级生命周期或完成通知，并在返回前释放。子级创建沿用同一套本地 activation 规则；团队界面使用 `delivery: 'caller'`，让根会话不收到自动完成通知。
 
-`setTeamResultDelivery(rootId)` 将普通树根注册为用户团队树。在调用返回的释放函数之前，该树根下冷恢复的后代保持 caller 结果交付：由消息或用户提示词恢复的成员完成时不会向父成员发送完成通知。团队宿主应为其管理的每个树根注册；未注册时，冷恢复成员沿用历史上的 parent 默认值。
+`setTeamResultDelivery(rootId)` 将普通树根注册为用户团队树。在调用返回的释放函数之前，该树根下冷恢复的后代保持 caller 结果交付：由消息或用户提示词恢复的成员完成时不会向父成员发送完成通知；该树根下的子级创建与冷恢复也不受 `maxActiveSubagents` 名额限制。团队宿主应为其管理的每个树根注册；未注册时，冷恢复成员沿用历史上的 parent 默认值。
 
 `rootOf(agent)` 通过托管本地 Agent 已有的 Activation 解析树根，并校验子级和树根的确切存活实例。中间创建者退出不改变该树根；同 id 替代实例不能继承成员身份。普通存活 Agent 返回自身，非托管的委派 Agent 会被拒绝。查询不会激活 Session。
 
@@ -143,7 +143,7 @@ kind: "package-reference"
 
 ### Activation 结算
 
-管理器预留子级身份与容量，创建本地 Agent 或外部执行，并接受初始任务。本地 Agent 活动和待处理输入结束后，管理器在最终 Session flush 后重新验证活动状态并关闭准入。本地与外部 activation 都在句柄清理、容量归还及结算通知结束后交付结果。宿主在 subagent 树根上等待仍在推进的成员及其清理，包括失败的执行；有停放输入的空闲成员继续驻留，但不延迟宿主完成。普通成员不等待后代。关闭准入并释放句柄可防止迟到工作进入已释放的 Agent。父级投递仅在创建者仍在线时于结算后发送通知；调用方投递由调用方等待并收集结果。Headless 宿主交替等待 `agent.whenIdle()` 与 `waitForTreeWork(agent)`，直至没有子级工作，且父级在检查子级期间保持空闲、Session 序号不变，让完成通知可驱动父级生成最终答案。本地 Agent 因工厂卸载而释放时，管理器在 Agent 停稳并离开注册表后结算其 Activation。如果关闭失败时仍有待处理输入，原本为 `completed` 的结果改为报告 `error`，并保留已经生成的输出。
+管理器预留子级身份与容量，创建本地 Agent 或外部执行，并接受初始任务。本地 Agent 活动和待处理输入结束后，管理器在最终 Session flush 后重新验证活动状态并关闭准入。宿主提供 jobs 服务时，拥有运行中或停止中后台任务的本地 Agent 即使在空闲状态也不会被自然结算；任务结算或移除会重新触发结算检查，完成通知等停放输入继续维持现有驻留规则。本地与外部 activation 都在句柄清理、容量归还及结算通知结束后交付结果。宿主在 subagent 树根上等待仍在推进的成员及其清理，包括失败的执行；有停放输入的空闲成员继续驻留，但不延迟宿主完成。普通成员不等待后代。关闭准入并释放句柄可防止迟到工作进入已释放的 Agent。父级投递仅在创建者仍在线时于结算后发送通知；调用方投递由调用方等待并收集结果。Headless 宿主交替等待 `agent.whenIdle()` 与 `waitForTreeWork(agent)`，直至没有子级工作，且父级在检查子级期间保持空闲、Session 序号不变，让完成通知可驱动父级生成最终答案。本地 Agent 因工厂卸载而释放时，管理器在 Agent 停稳并离开注册表后结算其 Activation。如果关闭失败时仍有待处理输入，原本为 `completed` 的结果改为报告 `error`，并保留已经生成的输出。
 
 结算归属信息记录确切的执行停止原因，不改变面向模型的通知内容。历史通知可以缺少该字段；读取方不得从英文摘要推断它。
 

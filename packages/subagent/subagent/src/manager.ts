@@ -11,6 +11,7 @@ import { isAbsolute, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type {} from '@deepseek-ai/dsh-session-data'
 import type {} from '@deepseek-ai/dsh-working-directory'
+import type {} from '@deepseek-ai/dsh-jobs'
 import { FiberState, type Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentHandle, AgentOptions, CreateAgentOptions, ModelSelection } from '@deepseek-ai/dsh-agent'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -134,6 +135,9 @@ interface Materialization {
 
 /** Residency state observed by the natural-settlement watcher. */
 type SettlementState = 'closed' | 'retry' | 'wait' | 'ready'
+
+/** Effective capacity for user-team trees, which manual team management does not cap. */
+const UNLIMITED_CAPACITY = Number.MAX_SAFE_INTEGER
 
 /** Result of the final child-lock settlement decision. */
 type SettlementAttempt =
@@ -1111,7 +1115,9 @@ export class SubagentManager {
     // Maintenance runs no work, so it does not compete for execution capacity.
     const releaseSlot = inputs.kind === 'local' && inputs.maintenance === true
       ? () => {}
-      : this.rootPool(inputs.root).reserve(this.maxActiveSubagents())
+      : this.rootPool(inputs.root).reserve(
+        this.host.teamResultDeliveryOf(inputs.root.id) ? UNLIMITED_CAPACITY : this.maxActiveSubagents(),
+      )
     return this.materializeTracked(inputs, releaseSlot).catch((error: unknown) => {
       releaseSlot()
       throw error
@@ -1189,9 +1195,10 @@ export class SubagentManager {
    * @returns occupied slots and the current configured limit, without reserving capacity.
    */
   capacityOf(caller: Agent): SubagentCapacity {
+    const root = this.rootOf(caller)
     return {
-      running: this.rootPools.get(this.rootOf(caller))?.size ?? 0,
-      limit: this.maxActiveSubagents(),
+      running: this.rootPools.get(root)?.size ?? 0,
+      limit: this.host.teamResultDeliveryOf(root.id) ? UNLIMITED_CAPACITY : this.maxActiveSubagents(),
     }
   }
 
@@ -1377,54 +1384,86 @@ export class SubagentManager {
 
   /** Follow one Activation to natural settlement. */
   private watchLocalSettlement(activation: LocalActivation): void {
+    const stopJobs = this.watchOwnerJobs(activation)
     void (async () => {
-      while (true) {
-        const idleObservation = activation.poke
-        await activation.handle.agent.whenIdle()
-        if (activation.closing !== undefined) return
-        const readiness = await this.locks.run(activation.childId, () => Promise.resolve(
-          this.settlementState(activation, idleObservation),
-        ))
-        if (readiness === 'closed') return
-        if (readiness === 'retry') continue
-        if (readiness === 'wait') {
-          await idleObservation.promise
-          continue
-        }
-
-        const finalSeq = activation.handle.agent.session.seq
-        await this.flushFinalState(activation)
-        const attempt = await this.locks.run<SettlementAttempt>(activation.childId, () => {
-          const state = this.settlementState(activation, idleObservation)
-          if (state !== 'ready') return Promise.resolve(state)
-          if (activation.handle.agent.session.seq !== finalSeq) {
-            return Promise.resolve('retry')
+      try {
+        while (true) {
+          const idleObservation = activation.poke
+          await activation.handle.agent.whenIdle()
+          if (activation.closing !== undefined) return
+          const readiness = await this.locks.run(activation.childId, () => Promise.resolve(
+            this.settlementState(activation, idleObservation),
+          ))
+          if (readiness === 'closed') return
+          if (readiness === 'retry') continue
+          if (readiness === 'wait') {
+            await idleObservation.promise
+            continue
           }
-          let done!: Promise<void>
+
+          const finalSeq = activation.handle.agent.session.seq
+          await this.flushFinalState(activation)
+          const attempt = await this.locks.run<SettlementAttempt>(activation.childId, () => {
+            const state = this.settlementState(activation, idleObservation)
+            if (state !== 'ready') return Promise.resolve(state)
+            if (activation.handle.agent.session.seq !== finalSeq) {
+              return Promise.resolve('retry')
+            }
+            let done!: Promise<void>
+            try {
+              void activation.handle.agent.runMaintenance(() => {
+                done = this.close(activation, () => this.finishDisposal(activation, false))
+                return Promise.resolve()
+              })
+            } catch (_error: unknown) {
+              // Another activity already owns the Agent's idle phase.
+              return Promise.resolve('retry')
+            }
+            return Promise.resolve({ done })
+          })
+
+          if (typeof attempt === 'string') {
+            if (attempt === 'closed') return
+            continue
+          }
           try {
-            void activation.handle.agent.runMaintenance(() => {
-              done = this.close(activation, () => this.finishDisposal(activation, false))
-              return Promise.resolve()
-            })
-          } catch (_error: unknown) {
-            // Another activity already owns the Agent's idle phase.
-            return Promise.resolve('retry')
+            await attempt.done
+          } catch (error: unknown) {
+            this.reportTeardownFailure(activation, error)
           }
-          return Promise.resolve({ done })
-        })
-
-        if (typeof attempt === 'string') {
-          if (attempt === 'closed') return
-          continue
+          return
         }
-        try {
-          await attempt.done
-        } catch (error: unknown) {
-          this.reportTeardownFailure(activation, error)
-        }
-        return
+      } finally {
+        stopJobs?.()
       }
     })()
+  }
+
+  /** Re-check settlement when an owned background job settles or leaves its registry. */
+  private watchOwnerJobs(activation: LocalActivation): (() => void) | undefined {
+    const jobs = this.ctx.get('jobs')
+    if (jobs === undefined) return undefined
+    try {
+      return jobs.events.subscribe({ owner: activation.childId }, (event) => {
+        if (event.type === 'settled' || event.type === 'removed') this.wake(activation)
+      })
+    } catch (error: unknown) {
+      this.ctx.logger.warn(`subagent "${activation.childId}" background job observation failed: ${failureMessage(error)}`)
+      return undefined
+    }
+  }
+
+  /** Whether the exact owner still has work registered in the optional jobs service. */
+  private hasActiveJobs(owner: SessionId): boolean {
+    const jobs = this.ctx.get('jobs')
+    if (jobs === undefined) return false
+    try {
+      return jobs.list(owner).some(job =>
+        job.owner === owner && (job.status === 'running' || job.status === 'stopping'))
+    } catch (error: unknown) {
+      this.ctx.logger.warn(`subagent "${owner}" background job observation failed: ${failureMessage(error)}`)
+      return false
+    }
   }
 
   /** Report disposal failure once after the natural settlement observer finishes. */
@@ -1441,6 +1480,7 @@ export class SubagentManager {
     if (activation.poke !== observation) return 'retry'
     const inbox = activation.handle.agent.inbox
     if (activation.failureAt === undefined && (inbox.nextTurn.length > 0 || inbox.nextStep.length > 0)) return 'wait'
+    if (this.hasActiveJobs(activation.childId)) return 'wait'
     return 'ready'
   }
 
